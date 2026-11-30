@@ -1,4 +1,28 @@
-# AI-check Skills
+<div align="center">
+
+<img src="docs/assets/banner.gif" alt="AI-check Skills：论文 AI 率自查报告 · 降 AI 写作痕迹" width="100%" />
+
+<h3>论文 AI 率自查报告 · 降 AI 写作痕迹 · 前后重复表述清理</h3>
+
+<p>给 Claude Code、Codex、OpenCode 等 AI 助手用的开源 Skill：读 Word / LaTeX / Markdown 论文，<br/>
+逐段给出<b>看得见依据</b>的 AI 写作风险，生成 PDF / HTML 报告，你确认后才改写到新文件。</p>
+
+[![Stars](https://img.shields.io/github/stars/HoneyMeta/ai-check-skills?style=flat-square&logo=github&color=yellow)](https://github.com/HoneyMeta/ai-check-skills/stargazers)
+[![Release](https://img.shields.io/github/v/release/HoneyMeta/ai-check-skills?style=flat-square&color=blue)](https://github.com/HoneyMeta/ai-check-skills/releases)
+[![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](requirements.txt)
+[![Agent Skill](https://img.shields.io/badge/Agent%20Skill-Claude%20Code%20%7C%20Codex%20%7C%20OpenCode-7C5CFF?style=flat-square)](ai-check/SKILL.md)
+[![License](https://img.shields.io/github/license/HoneyMeta/ai-check-skills?style=flat-square)](LICENSE)
+[![Last commit](https://img.shields.io/github/last-commit/HoneyMeta/ai-check-skills?style=flat-square)](https://github.com/HoneyMeta/ai-check-skills/commits)
+
+**中文** · [English](#english)
+
+[快速开始](#-快速开始) · [报告示例](#-报告示例) · [功能亮点](#-功能亮点) · [工作流程](#-工作流程) · [示例提示词](#-示例提示词) · [注意事项](#️-注意事项)
+
+</div>
+
+> [!TIP]
+> **v0.4 新增**：多文件 LaTeX 论文（只给 `main.tex`）、批注版 Word（每个疑似片段一条批注，正文不改）、
+> 整个文件夹批量自查并出汇总表。[看详情 →](#-最近更新)
 
 AI-check Skills 是一个面向 Codex、Claude Code、OpenCode 等 AI 编程助手的开源 Skill，用于
 Word/DOCX、Markdown、LaTeX 论文的 AI 率自查报告、降低 AI 写作痕迹、前后重复表述清理与确认后改写。
@@ -8,21 +32,58 @@ Word/DOCX、Markdown、LaTeX 论文的 AI 率自查报告、降低 AI 写作痕�
 > 的论文写作、DOCX 工作台、报告导入、标注修改、批量审阅和一键采纳/放弃能力，欢迎下载使用：
 > https://honeymeta.com/easyidea
 
+## 📸 报告示例
+
 ![AI-check report preview](docs/assets/ai-check-report-preview.png?v=20260628)
 
-## v0.4 新增
+## 📦 安装
 
-- **多文件 LaTeX 论文**：只给主文件 `main.tex`，自动跟进 `\input`、`\include`、`\subfile`、`\import`，
-  按阅读顺序把各章一起检测；找不到的章节文件会列出来。改写时用 `--out-dir`：在各章文件里定位原句，
-  把整套 `.tex` 写到新文件夹，所有改动合成一个 `ai-check-changes.diff`（可直接 `git apply`）。
-- **批注版 Word**：DOCX 出报告时同时生成 `<文件名>.AI-check-comments.docx`，每个疑似片段上挂一条
-  Word 批注（参考值、原因、信号），正文一个字不改。打开 Word 就能边看批注边改，不用在报告和论文之间来回翻。
-- **批量自查**：`ai_batch.py scan <文件夹>` 一次扫描整个文件夹的论文（跳过 Word 临时文件、AI-check 输出、
-  被主文件引用的章节 `.tex`），助手逐篇判断后 `ai_batch.py report` 生成每篇的报告和一张汇总表
-  （`batch-summary.html` / `.csv` / `.json`，按 AI 率排序，CSV 可直接用 Excel 打开）。适合导师一次看一批、
-  或者每章单独一个 Word 文件的情况。
+在 Claude Code、Codex、OpenCode、Cursor、GitHub Copilot 等 AI 编程助手中直接发送：
 
-## 功能亮点
+```text
+帮我安装 https://github.com/HoneyMeta/ai-check-skills
+```
+
+安装完成后，重启客户端让新安装的 skill 生效。
+也可以手动用通用的 skills 安装器：`npx skills add HoneyMeta/ai-check-skills`，或把 `ai-check/` 文件夹
+复制到所用客户端的 skills 目录，例如 `~/.claude/skills/`（Claude Code）、`~/.agents/skills/` 或项目内
+`.agents/skills/`（Codex、Gemini CLI 等支持 Agent Skills 标准的客户端）、`~/.config/opencode/skills/`（OpenCode）。
+各客户端的目录以其官方文档为准。
+
+依赖（Python 3.10+，缺少时 AI 会按 SKILL.md 自动安装）：
+
+```bash
+python -m pip install -U "python-docx>=1.2" "reportlab>=4"
+```
+
+批注版 Word 需要 python-docx 1.2 及以上。
+
+## 🚀 快速开始
+
+在 AI 编程助手中发送：
+
+```text
+使用 ai-check-skills 帮我为 XXXX（文档路径）生成 AI率检测报告
+```
+
+例如：
+
+```text
+使用 ai-check-skills 帮我为 F:\papers\main.docx 生成 AI率检测报告
+使用 ai-check-skills 帮我检查 F:\papers\thesis\main.tex 的 AI 写作痕迹
+```
+
+AI 助手会读取文档，生成可解释的片段信号，并输出：
+
+- 可选择文本的 PDF 报告
+- HTML 报告
+- summary JSON
+- （DOCX）批注版 Word：`<文件名>.AI-check-comments.docx`
+
+如果需要继续降 AI 率，可以在报告生成后让 AI 助手先列出改写方案；用户确认后再写入新的 DOCX。
+原始 DOCX 不会被原地修改。
+
+## ✨ 功能亮点
 
 - 支持 `.docx`、`.md`、`.tex`、`.txt`：按文档顺序读取摘要、正文、结论（DOCX 含内容控件里的段落，
   表格默认跳过；Markdown 跳过代码块和表格；LaTeX 跳过注释、图表环境、公式环境和参考文献）。
@@ -55,7 +116,15 @@ Word/DOCX、Markdown、LaTeX 论文的 AI 率自查报告、降低 AI 写作痕�
   如果改写把文字改得更"顺"更模板化、丢了引用或删了大段内容，会给出警告。
 - 支持 Codex、Claude Code、OpenCode，以及其他能运行本地脚本的 agent runtime。
 
-## 独立 DOCX/PDF 管线
+## 🧭 工作流程
+
+<p align="center">
+  <img src="docs/assets/architecture.webp" alt="AI-check Skills 工作流程：读取论文 → 脚本提取信号 → AI 助手逐段判断 → 生成报告 → 确认后改写" width="100%" />
+</p>
+
+脚本只做确定性的信号提取，不调用模型、不给最终概率；逐段判断由你正在用的 AI 助手在对话里完成，依据你都看得到。
+
+### 独立 DOCX/PDF 管线
 
 AI-check Skills 不依赖 LibreOffice、`soffice`、Microsoft Word 自动化、DOCX 转 PDF 渲染或截图渲染。
 
@@ -65,29 +134,35 @@ AI-check Skills 不依赖 LibreOffice、`soffice`、Microsoft Word 自动化、D
 
 脚本不会调用 AI 模型，也不会自行输出最终 AI 概率。AI 助手负责逐段判断与改写，用户可以看到判断依据。
 
-## 安装
+## 💬 示例提示词
 
-在 Claude Code、Codex、OpenCode、Cursor、GitHub Copilot 等 AI 编程助手中直接发送：
+- `使用 ai-check-skills 帮我为 F:\papers\main.docx 生成 AI率检测报告`
+- `根据 AI-check 报告，先给我看需要修改的片段和改写方案，确认后再写出新的 Word。`
+- `确认后用修订模式写入新的 Word，我要在 Word 里逐条接受。`
+- `只检测，不改 Word。`
+- `使用 ai-check-skills 检查 F:\papers\thesis\main.tex，各章在 chapters 文件夹里。`
+- `使用 ai-check-skills 批量检查 F:\papers\2026届 文件夹里的所有论文，给我一张汇总表。`
+- `把批注版 Word 发给我，我在 Word 里对着批注改。`
+- `把改写后的 main.revised.docx 和原文对比一下，看看改写有没有引入新的套话或丢引用。`
+- `报告里的前后重复表述，帮我看看哪一处该保留、哪一处该改写。`
 
-```text
-帮我安装 https://github.com/HoneyMeta/ai-check-skills
-```
+## 🆕 最近更新
 
-安装完成后，重启客户端让新安装的 skill 生效。
-也可以手动用通用的 skills 安装器：`npx skills add HoneyMeta/ai-check-skills`，或把 `ai-check/` 文件夹
-复制到所用客户端的 skills 目录，例如 `~/.claude/skills/`（Claude Code）、`~/.agents/skills/` 或项目内
-`.agents/skills/`（Codex、Gemini CLI 等支持 Agent Skills 标准的客户端）、`~/.config/opencode/skills/`（OpenCode）。
-各客户端的目录以其官方文档为准。
+**v0.4**
 
-依赖（Python 3.10+，缺少时 AI 会按 SKILL.md 自动安装）：
+- **多文件 LaTeX 论文**：只给主文件 `main.tex`，自动跟进 `\input`、`\include`、`\subfile`、`\import`，
+  按阅读顺序把各章一起检测；找不到的章节文件会列出来。改写时用 `--out-dir`：在各章文件里定位原句，
+  把整套 `.tex` 写到新文件夹，所有改动合成一个 `ai-check-changes.diff`（可直接 `git apply`）。
+- **批注版 Word**：DOCX 出报告时同时生成 `<文件名>.AI-check-comments.docx`，每个疑似片段上挂一条
+  Word 批注（参考值、原因、信号），正文一个字不改。打开 Word 就能边看批注边改，不用在报告和论文之间来回翻。
+- **批量自查**：`ai_batch.py scan <文件夹>` 一次扫描整个文件夹的论文（跳过 Word 临时文件、AI-check 输出、
+  被主文件引用的章节 `.tex`），助手逐篇判断后 `ai_batch.py report` 生成每篇的报告和一张汇总表
+  （`batch-summary.html` / `.csv` / `.json`，按 AI 率排序，CSV 可直接用 Excel 打开）。适合导师一次看一批、
+  或者每章单独一个 Word 文件的情况。
 
-```bash
-python -m pip install -U "python-docx>=1.2" "reportlab>=4"
-```
+完整记录见 [CHANGELOG.md](CHANGELOG.md)。
 
-批注版 Word 需要 python-docx 1.2 及以上。
-
-## 目录结构
+## 📁 目录结构
 
 ```text
 ai-check/
@@ -111,44 +186,7 @@ tests/
   test_projects_and_annotations.py
 ```
 
-## 快速开始
-
-在 AI 编程助手中发送：
-
-```text
-使用 ai-check-skills 帮我为 XXXX（文档路径）生成 AI率检测报告
-```
-
-例如：
-
-```text
-使用 ai-check-skills 帮我为 F:\papers\main.docx 生成 AI率检测报告
-使用 ai-check-skills 帮我检查 F:\papers\thesis\main.tex 的 AI 写作痕迹
-```
-
-AI 助手会读取文档，生成可解释的片段信号，并输出：
-
-- 可选择文本的 PDF 报告
-- HTML 报告
-- summary JSON
-- （DOCX）批注版 Word：`<文件名>.AI-check-comments.docx`
-
-如果需要继续降 AI 率，可以在报告生成后让 AI 助手先列出改写方案；用户确认后再写入新的 DOCX。
-原始 DOCX 不会被原地修改。
-
-## 示例提示词
-
-- `使用 ai-check-skills 帮我为 F:\papers\main.docx 生成 AI率检测报告`
-- `根据 AI-check 报告，先给我看需要修改的片段和改写方案，确认后再写出新的 Word。`
-- `确认后用修订模式写入新的 Word，我要在 Word 里逐条接受。`
-- `只检测，不改 Word。`
-- `使用 ai-check-skills 检查 F:\papers\thesis\main.tex，各章在 chapters 文件夹里。`
-- `使用 ai-check-skills 批量检查 F:\papers\2026届 文件夹里的所有论文，给我一张汇总表。`
-- `把批注版 Word 发给我，我在 Word 里对着批注改。`
-- `把改写后的 main.revised.docx 和原文对比一下，看看改写有没有引入新的套话或丢引用。`
-- `报告里的前后重复表述，帮我看看哪一处该保留、哪一处该改写。`
-
-## 注意事项
+## ⚠️ 注意事项
 
 - 报告仅供参考。
 - 不要宣称结果等同于知网、维普、万方、Turnitin 或其他闭源检测平台；各平台结果本身就可能相差很大，
@@ -157,7 +195,16 @@ AI 助手会读取文档，生成可解释的片段信号，并输出：
 - 改写时应保留事实、术语、公式、数字、引用编号和结论方向。
 - 如果原文缺少证据，不要编造实验、数据、案例或引用；应降低语气、补充边界，或使用已有上下文。
 
-## License
+## ⭐ Star History
+
+<a href="https://star-history.com/#HoneyMeta/ai-check-skills&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=HoneyMeta/ai-check-skills&type=Date&theme=dark" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=HoneyMeta/ai-check-skills&type=Date" width="600" />
+  </picture>
+</a>
+
+## 📄 License
 
 MIT
 
