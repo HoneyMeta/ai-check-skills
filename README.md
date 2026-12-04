@@ -14,7 +14,7 @@
 [![License](https://img.shields.io/github/license/HoneyMeta/ai-check-skills?style=flat-square)](LICENSE)
 [![Last commit](https://img.shields.io/github/last-commit/HoneyMeta/ai-check-skills?style=flat-square)](https://github.com/HoneyMeta/ai-check-skills/commits)
 
-**中文** · [English](README_EN.md)
+**中文** · [English](README_EN.md) · [Gitee 镜像](https://gitee.com/honeymeta/ai-check-skills)
 
 [快速开始](#-快速开始) · [报告示例](#-报告示例) · [功能亮点](#-功能亮点) · [工作流程](#-工作流程) · [示例提示词](#-示例提示词) · [注意事项](#️-注意事项)
 
@@ -46,6 +46,12 @@ Word/DOCX、Markdown、LaTeX 论文的 AI 率自查报告、降低 AI 写作痕�
 
 ```text
 帮我安装 https://github.com/HoneyMeta/ai-check-skills
+```
+
+国内连 GitHub 不稳定时，发 Gitee 镜像地址也一样（内容与 GitHub 同步）：
+
+```text
+帮我安装 https://gitee.com/honeymeta/ai-check-skills
 ```
 
 安装完成后，重启客户端让新安装的 skill 生效。
