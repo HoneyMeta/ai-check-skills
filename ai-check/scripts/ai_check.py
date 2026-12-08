@@ -10,13 +10,14 @@ explainable trace features, and renders reports from assistant-provided results.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import math
 import os
 import re
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Literal
@@ -25,7 +26,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from source_formats import HEADING_MARK, TEXT_SUFFIXES, read_text_source  # noqa: E402
+from source_formats import HEADING_MARK, TEXT_SUFFIXES, heading_mark, parse_heading, read_text_source  # noqa: E402
 
 
 SectionType = Literal[
@@ -194,6 +195,9 @@ class TraceFeatures:
     evidenceMarkers: list[str]
     repeatedOpeners: list[str]
     unquantifiedClaimCount: int
+    # Context that explains formulaic wording (thesis roadmap, procedure steps, symbol list,
+    # quoted text, chapter summary). Neither risk nor mitigation: the assistant weighs it.
+    contextNotes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -205,6 +209,11 @@ class Chunk:
     charCount: int
     importance: Importance
     traceFeatures: TraceFeatures
+    chapterTitle: str | None = None
+    sectionPath: list[str] = field(default_factory=list)
+    lang: str = "zh"
+    sectionRole: str = "other"
+    textHash: str = ""
 
 
 @dataclass
@@ -301,7 +310,39 @@ def pattern_count(text: str, pattern: re.Pattern[str]) -> int:
     return len(pattern.findall(text or ""))
 
 
-def scan_trace_features(text: str) -> TraceFeatures:
+ROADMAP_RE = re.compile(r"第[一二三四五六七八九十\d]{1,3}章|\b(?:Chapter|Section)\s+\d+", re.I)
+SEQUENCE_WORD_RE = re.compile(
+    r"首先|其次|然后|接着|随后|再次|最后|第[一二三四五六七八九十\d]步|步骤\s*\d|\b(?:first(?:ly)?|second(?:ly)?|then|next|finally|step\s+\d)\b",
+    re.I,
+)
+UNIT_RE = re.compile(r"\d\s*(?:ms|s|Hz|kHz|dB|%|％|mm|cm|m|kg|g|mg|mL|ml|℃|°C|K|V|A|W|px|epochs?|层|次|个|轮|帧|维|倍)(?![A-Za-z])")
+SYMBOL_DEFINITION_RE = re.compile(
+    r"(?:^|[，,；;：:\s（(])(?:\$[^$]{1,30}\$|[A-Za-zͰ-Ͽ][A-Za-z0-9_Ͱ-Ͽ′'^{}\\]{0,8})\s*(?:为|表示|代表|是指|denotes|represents)"
+)
+QUOTED_SPAN_RE = re.compile(r"“[^”]{2,}”|「[^」]{2,}」|\"[^\"]{2,}\"")
+CHAPTER_SUMMARY_RE = re.compile(r"本章小结|章节小结|^小\s*结$|^(?:chapter\s+)?summary$", re.I)
+
+
+def context_notes(normalized: str, sentences: list[str], section_title: str | None = None) -> list[str]:
+    """Explanations for formulaic but legitimate wording; they never lower or raise a value by themselves."""
+    notes: list[str] = []
+    if len(ROADMAP_RE.findall(normalized)) >= 3:
+        notes.append("论文结构说明")
+    steps = [sentence for sentence in sentences if SEQUENCE_WORD_RE.search(sentence)]
+    concrete = [sentence for sentence in steps if re.search(r"\d", sentence) or METHOD_NAME_RE.search(sentence) or UNIT_RE.search(sentence)]
+    if len(steps) >= 2 and len(concrete) >= 2 or len(steps) == 1 and len(SEQUENCE_WORD_RE.findall(steps[0])) >= 3 and len(re.findall(r"\d", steps[0])) >= 2:
+        notes.append("步骤描述")
+    if len(SYMBOL_DEFINITION_RE.findall(normalized)) >= 3:
+        notes.append("符号说明")
+    total = count_chars(normalized)
+    if total and sum(count_chars(match) for match in QUOTED_SPAN_RE.findall(normalized)) / total >= 0.4:
+        notes.append("引文占比高")
+    if section_title and CHAPTER_SUMMARY_RE.search(re.sub(r"^[\d.\s]+", "", section_title.strip())):
+        notes.append("本章小结")
+    return notes
+
+
+def scan_trace_features(text: str, section_title: str | None = None) -> TraceFeatures:
     normalized = re.sub(r"\s+", " ", text or "").strip()
     sentences = split_sentences(normalized)
     sentence_lengths = [count_chars(sentence) for sentence in sentences]
@@ -313,7 +354,9 @@ def scan_trace_features(text: str) -> TraceFeatures:
         cv = math.sqrt(variance) / avg if avg else None
     # Coefficient of variation instead of raw variance so the same rule works for Chinese
     # (short sentences) and English (long sentences counted in letters).
-    uniform = len(sentences) >= 4 and cv is not None and cv < 0.3
+    notes = context_notes(normalized, sentences, section_title)
+    # A chapter roadmap or a symbol list is uniform by nature; its rhythm says nothing.
+    uniform = len(sentences) >= 4 and cv is not None and cv < 0.3 and not {"论文结构说明", "符号说明"} & set(notes)
 
     template_phrases = unique_limited(label for label, pattern in TEMPLATE_PATTERNS if pattern.search(normalized))
     connector_count = sum(normalized.count(connector) for connector in CONNECTORS) + pattern_count(normalized, EN_CONNECTOR_RE)
@@ -382,6 +425,7 @@ def scan_trace_features(text: str) -> TraceFeatures:
         evidenceMarkers=evidence_markers,
         repeatedOpeners=openers,
         unquantifiedClaimCount=unquantified,
+        contextNotes=notes,
     )
 
 
@@ -413,6 +457,189 @@ NON_PROSE_SECTION_RE = re.compile(
     r"(?:致\s*谢|谢辞|后记|作者简介|个人简历|攻读.{0,12}(?:成果|论文|学位期间.*)|Acknowledg(?:e)?ments?)[:：]?",
     re.I,
 )
+
+
+# ---------------------------------------------------------------------------
+# Document structure: heading levels, front-matter labels, back matter
+# ---------------------------------------------------------------------------
+
+CN_DIGITS = "一二三四五六七八九十"
+CN_LEVEL1_RE = re.compile(r"^([一二三四五六七八九十]{1,3})\s*[、.．]\s*(\S.*)$")
+CN_LEVEL2_RE = re.compile(r"^[（(]([一二三四五六七八九十]{1,3})[）)]\s*(\S.*)$")
+CN_CHAPTER_RE = re.compile(r"^第[一二三四五六七八九十百\d]{1,4}[章篇]")
+CN_SECTION_RE = re.compile(r"^第[一二三四五六七八九十百\d]{1,4}节")
+EN_CHAPTER_RE = re.compile(r"^Chapter\s+(?:\d{1,2}|[IVXL]{1,5})\b[\s:.\-–—]*\S", re.I)
+ROMAN_HEADING_RE = re.compile(r"^([IVX]{1,4})\.\s+([A-Z][A-Za-z0-9 ,:&'()/\-]{2,80})$")
+DOTTED_NUMBER_RE = re.compile(r"^(\d+(?:\.\d+)+)")
+
+# Labels of journal front matter and thesis metadata; such lines are never judged as prose.
+METADATA_LINE_RE = re.compile(
+    r"^[\s*【\[［]*(?:中图分类号|中图法分类号|文献标(?:志|识)码|文章编号|DOI|基金项目|基金|资助项目|作者简介|"
+    r"通(?:讯|信)作者|收稿日期|修回日期|录用日期|网络出版(?:时间|日期)?|(?:本文)?引用格式|"
+    r"Received|Accepted|Revised|Published online|Funding|Foundation items?|Corresponding authors?|Biograph(?:y|ies)|"
+    r"Citation|CLC number|Document code|Article ID)[\s*】\]］]*\s*[:：]",
+    re.I,
+)
+KEYWORDS_LINE_RE = re.compile(r"^[\s*【\[［]*(?:关\s*键\s*(?:词|字)|Key\s*words?|Index\s+Terms)[\s*】\]］]*\s*[:：—–-]?", re.I)
+INLINE_ABSTRACT_RE = re.compile(r"^[\s*]*(?:[【\[［]\s*(?:摘\s*要|内容摘要|中文摘要|Abstract)\s*[】\]］]|Abstract\s*[—–])\s*[:：]?\s*", re.I)
+
+# Back matter that is not the author's academic prose; skipped until the next level-1 heading.
+BACK_MATTER_KINDS: list[tuple[str, re.Pattern[str]]] = [
+    ("appendix", re.compile(r"^(?:附\s*录|Appendix|Appendices)(?:\s*[A-Z一二三四五六七八九十\d]+)?", re.I)),
+    ("declaration", re.compile(r"^(?:学位论文|毕业论文)?(?:原创性|独创性)(?:声明|说明)|^(?:学位论文)?(?:版权)?使用授权|^关于(?:学位)?论文使用授权|^(?:学位论文)?版权声明")),
+    ("achievements", re.compile(r"^(?:攻读|在学|在读).{0,16}(?:成果|论文|项目)|^(?:作者)?在学期间.{0,12}成果|^个人简历|^作者简介$|^(?:作者)?简历")),
+    ("acknowledgements", re.compile(r"^(?:致\s*谢|谢\s*辞|后\s*记)$|^Acknowledg(?:e)?ments?$", re.I)),
+    ("symbols", re.compile(r"^(?:主要)?符号(?:说明|表|对照表)$|^缩略(?:语|词)(?:表|说明|对照表)?$|^(?:List of (?:Symbols|Abbreviations)|Nomenclature)$", re.I)),
+    ("lists", re.compile(r"^(?:插)?图(?:目录|索引|清单)$|^表(?:格)?(?:目录|索引|清单)$|^附[图表]清单$|^List of (?:Figures|Tables)$", re.I)),
+]
+
+SECTION_ROLE_RULES: list[tuple[str, re.Pattern[str]]] = [
+    ("introduction", re.compile(r"绪论|引言|前言|导论|研究背景|Introduction|Background and motivation", re.I)),
+    ("related_work", re.compile(r"相关工作|相关研究|文献综述|研究现状|国内外.{0,4}现状|理论基础|Related work|Literature review|Background", re.I)),
+    ("methods", re.compile(r"方法|模型|算法|设计|实现|框架|原理|材料与|Method|Approach|Model|Framework|Algorithm|Design|Implementation", re.I)),
+    ("results", re.compile(r"实验|结果|分析|评估|测试|验证|仿真|Experiment|Result|Evaluation|Analysis", re.I)),
+    ("discussion", re.compile(r"讨论|Discussion", re.I)),
+    ("conclusion", re.compile(r"结论|总结|结束语|展望|小结|Conclusion|Summary", re.I)),
+]
+
+
+def cn_number(value: str) -> int:
+    """一 → 1, 十二 → 12, 二十三 → 23 (enough for heading numbers)."""
+    if not value:
+        return 0
+    if "十" not in value:
+        return CN_DIGITS.index(value[0]) + 1 if value[0] in CN_DIGITS else 0
+    tens, _, ones = value.partition("十")
+    return (CN_DIGITS.index(tens) + 1 if tens else 1) * 10 + (CN_DIGITS.index(ones) + 1 if ones else 0)
+
+
+def roman_number(value: str) -> int:
+    numerals = {"I": 1, "V": 5, "X": 10, "L": 50}
+    total = 0
+    for index, char in enumerate(value):
+        current = numerals.get(char, 0)
+        total += -current if index + 1 < len(value) and numerals.get(value[index + 1], 0) > current else current
+    return total
+
+
+def heading_shaped(text: str, limit: int = 30) -> bool:
+    """Short, no sentence punctuation and no comma: a heading, not a list item or a sentence."""
+    return count_chars(text) <= limit and not re.search(r"[。！？!?；;，,]", text)
+
+
+@dataclass
+class DocumentStructure:
+    chapterStyle: bool = False        # 第X章 / Chapter N / 1.1-style numbering present
+    cnLevel1: frozenset[int] = frozenset()  # numbers of heading-shaped 一、 lines
+    cnLevel2: frozenset[int] = frozenset()  # numbers of heading-shaped （一） lines
+    roman: frozenset[int] = frozenset()     # numbers of "I. INTRODUCTION"-style lines
+    markChapterLevel: int = 1          # source outline level that holds the chapters
+
+
+def analyze_structure(paragraphs: list[str]) -> DocumentStructure:
+    level1: set[int] = set()
+    level2: set[int] = set()
+    roman: set[int] = set()
+    chapter_style = False
+    dotted = 0
+    mark_levels: list[tuple[int, str]] = []
+    for raw in paragraphs:
+        marked = parse_heading(raw)
+        text = marked[1] if marked else raw.strip()
+        if marked and marked[0]:
+            mark_levels.append((marked[0], text))
+        if CN_CHAPTER_RE.match(text) and looks_like_numbered_heading(text):
+            chapter_style = True
+        if looks_like_numbered_heading(text) and DOTTED_NUMBER_RE.match(text):
+            dotted += 1
+        found = CN_LEVEL1_RE.match(text)
+        if found and heading_shaped(text):
+            level1.add(cn_number(found.group(1)))
+        found = CN_LEVEL2_RE.match(text)
+        if found and heading_shaped(text):
+            level2.add(cn_number(found.group(1)))
+        found = ROMAN_HEADING_RE.match(text)
+        if found:
+            roman.add(roman_number(found.group(1)))
+    # Outline level of the chapters: the shallowest level used at least twice
+    # (a lone "# Title" above "## 摘要 / ## 1 Introduction" is the document title, not a chapter).
+    levels = [level for level, _text in mark_levels]
+    counts = {level: levels.count(level) for level in set(levels)}
+    repeated = [level for level, count in counts.items() if count >= 2]
+    chapter_level = min(repeated) if repeated else (min(counts) if counts else 1)
+    return DocumentStructure(
+        chapterStyle=chapter_style or dotted >= 2,
+        cnLevel1=frozenset(level1),
+        cnLevel2=frozenset(level2),
+        roman=frozenset(roman),
+        markChapterLevel=chapter_level,
+    )
+
+
+def _in_sequence(number: int, numbers: frozenset[int]) -> bool:
+    return number - 1 in numbers or number + 1 in numbers
+
+
+def numbered_heading_level(text: str, structure: DocumentStructure) -> int | None:
+    """Outline level implied by a heading's own numbering, or None when it is not a numbered heading."""
+    normalized = re.sub(r"\s+", " ", text or "").strip()
+    if count_chars(normalized) > 80 or SENTENCE_END_RE.search(normalized[:-1]):
+        return None
+    if CN_CHAPTER_RE.match(normalized) and looks_like_numbered_heading(normalized):
+        return 1
+    if CN_SECTION_RE.match(normalized) and looks_like_numbered_heading(normalized):
+        return 2
+    if EN_CHAPTER_RE.match(normalized):
+        return 1
+    found = ROMAN_HEADING_RE.match(normalized)
+    if found and _in_sequence(roman_number(found.group(1)), structure.roman):
+        return 1
+    found = CN_LEVEL1_RE.match(normalized)
+    if found and heading_shaped(normalized) and _in_sequence(cn_number(found.group(1)), structure.cnLevel1):
+        return 3 if structure.chapterStyle else 1
+    found = CN_LEVEL2_RE.match(normalized)
+    lone_first = found is not None and cn_number(found.group(1)) == 1 and bool(structure.cnLevel1)  # （一） under 一、
+    if found and heading_shaped(normalized) and (lone_first or _in_sequence(cn_number(found.group(1)), structure.cnLevel2)):
+        return 4 if structure.chapterStyle else 2
+    if looks_like_numbered_heading(normalized):
+        dotted = DOTTED_NUMBER_RE.match(normalized)
+        if dotted:
+            return dotted.group(1).count(".") + 1
+        # "1. 数据来源" under 一、/（一） headings is a third-level heading in Chinese journals
+        return 3 if structure.cnLevel1 and not structure.chapterStyle else 1
+    return None
+
+
+def back_matter_kind(text: str) -> str | None:
+    compact = re.sub(r"\s+", "", text or "")
+    spaced = re.sub(r"\s+", " ", text or "").strip()
+    for kind, pattern in BACK_MATTER_KINDS:
+        if pattern.search(compact) or pattern.search(spaced):
+            return kind
+    return None
+
+
+def infer_section_role(section_type: str, chapter_title: str | None, section_title: str | None) -> str:
+    if section_type in ("abstract", "conclusion"):
+        return section_type
+    for title in (section_title, chapter_title):
+        cleaned = re.sub(r"^(?:第[一二三四五六七八九十百\d]+[章节]|Chapter\s+\w+|[\d.]+|[一二三四五六七八九十]+[、.．]|[（(][一二三四五六七八九十]+[）)])\s*", "", str(title or ""), flags=re.I)
+        if not cleaned:
+            continue
+        for role, pattern in SECTION_ROLE_RULES:
+            if pattern.search(cleaned):
+                return role
+    return "other"
+
+
+def detect_lang(text: str) -> str:
+    cjk = len(re.findall(r"[一-鿿]", text or ""))
+    latin = len(re.findall(r"[A-Za-z]", text or ""))
+    return "zh" if cjk and cjk * 5 >= latin else "en" if latin else "zh"
+
+
+def text_hash(text: str) -> str:
+    return hashlib.sha1(comparable_text(text).encode("utf-8")).hexdigest()[:12]
 
 
 def infer_section_type(text: str) -> SectionType:
@@ -557,7 +784,12 @@ def compact_chunks(chunks: list[Chunk], max_chars: int = MAX_CHARS_PER_CHUNK) ->
                 text=text,
                 charCount=count_chars(text),
                 importance=pending["importance"],
-                traceFeatures=scan_trace_features(text),
+                traceFeatures=scan_trace_features(text, pending.get("sectionTitle")),
+                chapterTitle=pending.get("chapterTitle"),
+                sectionPath=list(pending.get("sectionPath") or []),
+                lang=pending.get("lang") or "zh",
+                sectionRole=infer_section_role(pending["sectionType"], pending.get("chapterTitle"), pending.get("sectionTitle")),
+                textHash=text_hash(text),
             )
         )
         pending = None
@@ -571,6 +803,8 @@ def compact_chunks(chunks: list[Chunk], max_chars: int = MAX_CHARS_PER_CHUNK) ->
             and pending["sectionType"] == chunk.sectionType
             and pending["importance"] == chunk.importance
             and (pending.get("sectionTitle") or "") == (chunk.sectionTitle or "")
+            and (pending.get("chapterTitle") or "") == (chunk.chapterTitle or "")
+            and pending.get("lang") == chunk.lang
             and count_chars(str(pending["text"])) + chunk.charCount <= max_chars
         ):
             pending["text"] = f"{pending['text']}\n{chunk.text}"
@@ -579,6 +813,9 @@ def compact_chunks(chunks: list[Chunk], max_chars: int = MAX_CHARS_PER_CHUNK) ->
         pending = {
             "sectionType": chunk.sectionType,
             "sectionTitle": chunk.sectionTitle,
+            "chapterTitle": chunk.chapterTitle,
+            "sectionPath": chunk.sectionPath,
+            "lang": chunk.lang,
             "text": chunk.text,
             "importance": chunk.importance,
         }
@@ -586,48 +823,157 @@ def compact_chunks(chunks: list[Chunk], max_chars: int = MAX_CHARS_PER_CHUNK) ->
     return compacted
 
 
-def build_chunks(text: str, max_chars: int = MAX_CHARS_PER_CHUNK) -> list[Chunk]:
+class SkipLog:
+    """What the scan left out and why, so the user can see that nothing was silently dropped."""
+
+    def __init__(self, target: dict[str, dict[str, Any]] | None) -> None:
+        self.entries = target if target is not None else {}
+
+    def add(self, kind: str, text: str) -> None:
+        chars = count_chars(text)
+        if not chars:
+            return
+        entry = self.entries.setdefault(kind, {"kind": kind, "paragraphs": 0, "chars": 0, "sample": ""})
+        entry["paragraphs"] += 1
+        entry["chars"] += chars
+        if not entry["sample"]:
+            entry["sample"] = re.sub(r"\s+", " ", text).strip()[:60]
+
+
+SKIP_KIND_FOR_TYPE = {"references": "references", "keywords": "keywords", "other": "backmatter"}
+
+
+def section_filter_label(path: list[str], title: str | None) -> str:
+    return " › ".join(path) if path else str(title or "")
+
+
+def build_chunks(
+    text: str,
+    max_chars: int = MAX_CHARS_PER_CHUNK,
+    *,
+    include_appendix: bool = False,
+    only_sections: list[str] | None = None,
+    exclude_sections: list[str] | None = None,
+    skipped: dict[str, dict[str, Any]] | None = None,
+) -> list[Chunk]:
     paragraphs = normalize_paragraphs(text)
+    structure = analyze_structure(paragraphs)
+    log = SkipLog(skipped)
+    only = [re.compile(pattern, re.I) for pattern in only_sections or []]
+    exclude = [re.compile(pattern, re.I) for pattern in exclude_sections or []]
     chunks: list[Chunk] = []
     current_title = ""
+    path: list[str] = []
+    chapter: str | None = None
+    chapter_is_conclusion = False
+    back_kind: str | None = None
     current_type: SectionType = "body"
     expect_keyword_payload = False
     before_main = True
     in_toc = False
 
+    def set_heading(title: str, level: int) -> None:
+        nonlocal path, chapter, current_title
+        level = max(1, level)
+        path = [*path[: level - 1], title[:120]]
+        if level == 1:
+            chapter = title[:120]
+        current_title = title[:120]
+
     for paragraph in paragraphs:
         # Headings marked by the reader (Word heading styles, Markdown "#", LaTeX \section)
-        forced_heading = paragraph.startswith(HEADING_MARK.strip())
-        if forced_heading:
-            paragraph = paragraph[len(HEADING_MARK.strip()):].strip()
+        marked = parse_heading(paragraph)
+        mark_level: int | None = None
+        forced_heading = marked is not None
+        if marked:
+            mark_level, paragraph = marked
             if not paragraph:
                 continue
-        inferred = infer_section_type(paragraph)
-        if forced_heading and inferred == "body" and count_chars(paragraph) <= 80 and not SENTENCE_END_RE.search(paragraph[:-1]):
-            inferred = "chapter_title"
         compact = re.sub(r"\s+", "", paragraph)
 
-        if re.fullmatch(r"目录|目次|TableofContents", compact, re.I):
+        if re.fullmatch(r"目录|目次|TableofContents|Contents", compact, re.I):
             in_toc = True
             expect_keyword_payload = False
             current_type = "other"
             continue
 
+        # Journal front matter and thesis metadata lines (基金项目：…, 【关键词】…, Received: …)
+        if METADATA_LINE_RE.match(paragraph) and not forced_heading:
+            log.add("metadata", paragraph)
+            continue
+        if KEYWORDS_LINE_RE.match(paragraph) and not re.fullmatch(r"关键词|关键字|Keywords?|KeyWords?", compact, re.I):
+            log.add("keywords", paragraph)
+            expect_keyword_payload = False
+            continue
+
+        # Back matter: appendix, declarations, achievements, acknowledgements, symbol and figure lists
+        kind = back_matter_kind(paragraph) if (forced_heading or heading_shaped(paragraph, 40)) else None
+        if kind and not (in_toc and is_toc_entry(paragraph)):
+            in_toc = False
+            before_main = False
+            expect_keyword_payload = False
+            if kind == "appendix" and include_appendix:
+                back_kind = None
+                set_heading(paragraph, 1)
+                current_type = "body"
+                chapter_is_conclusion = False
+            else:
+                back_kind = kind
+                set_heading(paragraph, 1)
+                current_type = "other"
+            continue
+
+        level = numbered_heading_level(paragraph, structure)
+        inferred = infer_section_type(paragraph)
+        if inferred in ("body", "chapter_title") and level is not None:
+            inferred = "chapter_title"
+        elif inferred == "chapter_title" and level is None:
+            level = 1
+        if forced_heading and inferred == "body" and count_chars(paragraph) <= 80 and not SENTENCE_END_RE.search(paragraph[:-1]):
+            inferred = "chapter_title"
+
         if inferred == "chapter_title":
             if in_toc and is_toc_entry(paragraph):
                 continue
+            if level is None:
+                if mark_level:
+                    level = mark_level - structure.markChapterLevel + 1
+                else:
+                    level = 2 if chapter else 1
+            if back_kind and level > 1:
+                set_heading(paragraph, level)  # a sub-heading inside the appendix stays in the appendix
+                continue
             in_toc = False
             before_main = False
-            current_title = paragraph[:120]
-            current_type = "conclusion" if re.search(r"结论|总结|展望|Conclusion", paragraph, re.I) else "body"
+            back_kind = None
+            set_heading(paragraph, level)
+            if level <= 1:
+                chapter_is_conclusion = bool(re.search(r"结论|总结|展望|Conclusion", paragraph, re.I))
+            current_type = "conclusion" if chapter_is_conclusion or re.search(r"结论|总结|展望|Conclusion", paragraph, re.I) else "body"
             expect_keyword_payload = False
             continue
+
+        # 【摘要】本文…, Abstract—This paper …: label and text in one paragraph
+        inline_abstract = INLINE_ABSTRACT_RE.match(paragraph)
+        if inline_abstract and count_chars(paragraph[inline_abstract.end():]) >= 20:
+            paragraph = paragraph[inline_abstract.end():].strip()
+            lang = detect_lang(paragraph)
+            set_heading("摘要" if lang == "zh" else "Abstract", 1)
+            back_kind = None
+            current_type = "abstract"
+            chapter_is_conclusion = False
+            in_toc = False
+            before_main = False
+            inferred = "abstract"
 
         section_type = "keywords" if inferred == "body" and expect_keyword_payload else inferred if inferred != "body" else current_type
         standalone = is_standalone_heading(paragraph, inferred)
         if standalone and inferred in ("abstract", "keywords", "conclusion", "references", "other"):
-            current_title = paragraph[:120]
             expect_keyword_payload = inferred == "keywords"
+            if inferred != "keywords":
+                set_heading(paragraph, 1)
+                chapter_is_conclusion = inferred == "conclusion"
+                back_kind = "backmatter" if inferred == "other" else None
             current_type = "body" if inferred == "keywords" else inferred
             if inferred in ("abstract", "conclusion", "references", "other"):
                 in_toc = False
@@ -638,20 +984,30 @@ def build_chunks(text: str, max_chars: int = MAX_CHARS_PER_CHUNK) -> list[Chunk]
             expect_keyword_payload = False
 
         if in_toc and (is_toc_entry(paragraph) or count_chars(paragraph) < 80):
+            log.add("toc", paragraph)
             continue
         if not is_detectable(section_type):
+            log.add(back_kind if section_type == "other" and back_kind else SKIP_KIND_FOR_TYPE.get(section_type, "other"), paragraph)
             continue
         if before_main and is_cover_or_metadata(paragraph):
+            log.add("cover", paragraph)
             continue
 
         stripped = strip_section_label(paragraph, section_type)
         if is_non_content_text(stripped, section_type):
+            log.add("caption" if looks_like_caption(stripped) else "keywords" if KEYWORDS_LINE_RE.match(stripped) else "short", stripped)
             continue
         before_main = False
+
+        label = section_filter_label(path, current_title)
+        if (only and not any(pattern.search(label) for pattern in only)) or any(pattern.search(label) for pattern in exclude):
+            log.add("filtered", stripped)
+            continue
 
         for piece in split_paragraph(stripped, max_chars=max_chars):
             char_count = count_chars(piece)
             if char_count < REPORT_FRAGMENT_MIN_CHARS:
+                log.add("short", piece)
                 continue
             chunks.append(
                 Chunk(
@@ -661,7 +1017,10 @@ def build_chunks(text: str, max_chars: int = MAX_CHARS_PER_CHUNK) -> list[Chunk]
                     text=piece,
                     charCount=char_count,
                     importance=importance_for(section_type),
-                    traceFeatures=scan_trace_features(piece),
+                    traceFeatures=TraceFeatures([], [], [], 0, 0.0, 0, None, None, False, 0, [], [], 0),
+                    chapterTitle=chapter,
+                    sectionPath=list(path),
+                    lang=detect_lang(piece),
                 )
             )
 
@@ -726,28 +1085,36 @@ def iter_body_paragraph_elements(document: Any, include_tables: bool = True) -> 
             yield paragraph_element
 
 
-def heading_style_ids(document: Any) -> set[str]:
-    """Style ids of Word heading styles ("Heading 1", "标题 1", localized ids such as "1")."""
-    ids: set[str] = set()
+def heading_style_ids(document: Any) -> dict[str, int]:
+    """Style ids of Word heading styles ("Heading 1", "标题 1", localized ids such as "1") with their level."""
+    ids: dict[str, int] = {}
     try:
         for style in document.styles:
             name = str(getattr(style, "name", "") or "")
-            if re.match(r"^(?:heading|标题)\s*[1-9]$", name, re.I):
-                ids.add(str(style.style_id))
+            found = re.match(r"^(?:heading|标题)\s*([1-9])$", name, re.I)
+            if found:
+                ids[str(style.style_id)] = int(found.group(1))
     except Exception:  # pragma: no cover - defensive against odd style parts
         pass
     return ids
 
 
-def is_heading_paragraph(paragraph_element: Any, heading_styles: set[str]) -> bool:
+def heading_paragraph_level(paragraph_element: Any, heading_styles: dict[str, int]) -> int | None:
+    """Outline level (1-9) of a Word heading paragraph, or None for body text."""
     ppr = paragraph_element.find(w_tag("pPr"))
     if ppr is None:
-        return False
+        return None
+    outline = ppr.find(w_tag("outlineLvl"))
+    if outline is not None and str(outline.get(w_tag("val"))) in {str(level) for level in range(9)}:
+        return int(str(outline.get(w_tag("val")))) + 1
     style = ppr.find(w_tag("pStyle"))
     if style is not None and style.get(w_tag("val")) in heading_styles:
-        return True
-    outline = ppr.find(w_tag("outlineLvl"))
-    return outline is not None and str(outline.get(w_tag("val"))) in {str(level) for level in range(9)}
+        return heading_styles[str(style.get(w_tag("val")))]
+    return None
+
+
+def is_heading_paragraph(paragraph_element: Any, heading_styles: dict[str, int]) -> bool:
+    return heading_paragraph_level(paragraph_element, heading_styles) is not None
 
 
 def read_docx_text(path: Path, include_tables: bool = False) -> tuple[str, dict[str, str]]:
@@ -765,7 +1132,8 @@ def read_docx_text(path: Path, include_tables: bool = False) -> tuple[str, dict[
         text = paragraph_element_text(paragraph_element).strip()
         if not text:
             continue
-        lines.append(HEADING_MARK + text if is_heading_paragraph(paragraph_element, heading_styles) else text)
+        level = heading_paragraph_level(paragraph_element, heading_styles)
+        lines.append(heading_mark(level) + text if level else text)
     props = document.core_properties
     metadata = {
         "title": (props.title or "").strip(),
@@ -798,10 +1166,11 @@ def is_probable_document_title(text: str) -> bool:
 def summarize_title(path: Path, text: str, explicit_title: str | None = None, metadata_title: str | None = None) -> str:
     if explicit_title and explicit_title.strip():
         return explicit_title.strip()[:120]
-    if metadata_title and metadata_title.strip():
+    # A Markdown thesis that starts with "# 摘 要" has no title heading: that is a section, not the title.
+    if metadata_title and metadata_title.strip() and infer_section_type(metadata_title) == "body" and not back_matter_kind(metadata_title):
         return metadata_title.strip()[:120]
     for line in normalize_paragraphs(text):
-        if line.startswith(HEADING_MARK.strip()):
+        if parse_heading(line):
             break  # first styled heading: the body has started
         inferred = infer_section_type(line)
         if inferred in ("abstract", "chapter_title", "conclusion", "references"):
@@ -811,7 +1180,7 @@ def summarize_title(path: Path, text: str, explicit_title: str | None = None, me
     return path.stem or "untitled"
 
 
-SUPPORTED_SUFFIXES = {".docx", *TEXT_SUFFIXES}
+SUPPORTED_SUFFIXES = {".docx", ".pdf", *TEXT_SUFFIXES}
 
 
 def read_source_text(path: Path, include_tables: bool = False) -> tuple[str, dict[str, str]]:
@@ -821,7 +1190,64 @@ def read_source_text(path: Path, include_tables: bool = False) -> tuple[str, dic
         return read_docx_text(path, include_tables=include_tables)
     if suffix in TEXT_SUFFIXES:
         return read_text_source(path)
-    raise ValueError(f"unsupported file type {suffix or '(none)'}; use .docx, .md, .tex or .txt (save .doc as .docx first)")
+    if suffix == ".pdf":
+        from pdf_source import read_pdf_text
+
+        return read_pdf_text(path)
+    raise ValueError(f"unsupported file type {suffix or '(none)'}; use .docx, .md, .tex, .txt or .pdf (save .doc as .docx first)")
+
+
+SKIPPED_LABELS = {
+    "toc": "目录",
+    "cover": "封面与题名信息",
+    "metadata": "基金、作者、分类号等信息",
+    "keywords": "关键词",
+    "references": "参考文献",
+    "appendix": "附录",
+    "declaration": "原创性声明与授权书",
+    "achievements": "在学期间成果与简历",
+    "acknowledgements": "致谢",
+    "symbols": "符号与缩略语表",
+    "lists": "图表目录",
+    "backmatter": "其他非正文内容",
+    "caption": "图表标题",
+    "short": "过短的行（标题、列表项等）",
+    "filtered": "按 --only-section / --exclude-section 排除",
+    "other": "其他非正文内容",
+}
+
+
+def carry_over(chunks: list[dict[str, Any]], previous: dict[str, Any], previous_results: Any | None) -> dict[str, Any]:
+    """Re-check: unchanged chunks (same text hash) keep their earlier judgment; only edited text needs judging."""
+    old_chunks = previous.get("chunks", [])
+    old_by_hash: dict[str, dict[str, Any]] = {}
+    for old in old_chunks:
+        old_by_hash.setdefault(str(old.get("textHash") or text_hash(str(old.get("text") or ""))), old)
+    old_results = {result.chunkId: result for result in normalize_results(previous_results)} if previous_results is not None else {}
+    sentence_owner: dict[str, str] = {}
+    for old in old_chunks:
+        for sentence in split_sentences(str(old.get("text") or "")):
+            sentence_owner.setdefault(comparable_text(sentence), str(old.get("chunkId") or ""))
+
+    carried: list[dict[str, Any]] = []
+    changed: list[str] = []
+    for chunk in chunks:
+        old = old_by_hash.get(chunk["textHash"])
+        result = old_results.get(str(old.get("chunkId"))) if old else None
+        if result is not None:
+            chunk["carried"] = True
+            carried.append({**asdict(result), "chunkId": chunk["chunkId"], "carried": True})
+            continue
+        chunk["carried"] = False
+        changed.append(chunk["chunkId"])
+        # mostly the same sentences as before: the earlier value is a hint for the assistant, not a result
+        sentences = [comparable_text(sentence) for sentence in split_sentences(str(chunk.get("text") or ""))]
+        owners = [sentence_owner[s] for s in sentences if s in sentence_owner]
+        if sentences and len(owners) / len(sentences) >= 0.8:
+            best = max(set(owners), key=owners.count)
+            if best in old_results:
+                chunk["previousValue"] = old_results[best].aigcValue
+    return {"carriedResults": carried, "changedChunkIds": changed}
 
 
 def scan_docx(
@@ -830,19 +1256,38 @@ def scan_docx(
     author: str | None = None,
     max_chars: int = MAX_CHARS_PER_CHUNK,
     include_tables: bool = False,
+    *,
+    include_appendix: bool = False,
+    only_sections: list[str] | None = None,
+    exclude_sections: list[str] | None = None,
+    previous: dict[str, Any] | None = None,
+    previous_results: Any | None = None,
 ) -> dict[str, Any]:
-    """Scan a DOCX, Markdown, LaTeX or TXT file (the name is kept for backwards compatibility)."""
+    """Scan a DOCX, Markdown, LaTeX, TXT or PDF file (the name is kept for backwards compatibility)."""
     text, metadata = read_source_text(path, include_tables=include_tables)
-    chunks = build_chunks(text, max_chars=max_chars)
+    skipped: dict[str, dict[str, Any]] = {}
+    chunks = build_chunks(
+        text,
+        max_chars=max_chars,
+        include_appendix=include_appendix,
+        only_sections=only_sections,
+        exclude_sections=exclude_sections,
+        skipped=skipped,
+    )
     chunk_dicts = [chunk_to_dict(chunk) for chunk in chunks]
     extra: dict[str, Any] = {}
     if metadata.get("includedFiles"):
         extra["includedFiles"] = list(metadata["includedFiles"])
     if metadata.get("missingIncludes"):
         extra["missingIncludes"] = list(metadata["missingIncludes"])
-    return {
+    if metadata.get("extraction"):
+        extra["extraction"] = metadata["extraction"]
+    recheck: dict[str, Any] | None = None
+    if previous is not None:
+        recheck = carry_over(chunk_dicts, previous, previous_results)
+    data = {
         **extra,
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "tool": "AI-check",
         "sourcePath": str(path.resolve()),
         "sourceFormat": path.suffix.lower().lstrip("."),
@@ -852,8 +1297,19 @@ def scan_docx(
         "totalChars": sum(chunk.charCount for chunk in chunks),
         "chunking": {"maxCharsPerChunk": max_chars, "minReportChars": REPORT_FRAGMENT_MIN_CHARS},
         "chunks": chunk_dicts,
+        "skipped": [
+            {**entry, "label": SKIPPED_LABELS.get(entry["kind"], entry["kind"])}
+            for entry in sorted(skipped.values(), key=lambda item: -item["chars"])
+        ],
         "internalRepetition": find_internal_repetition(chunk_dicts),
     }
+    if recheck is not None:
+        data["recheck"] = {
+            "carriedChunks": len(recheck["carriedResults"]),
+            "changedChunkIds": recheck["changedChunkIds"],
+            "carriedResults": recheck["carriedResults"],
+        }
+    return data
 
 
 REPETITION_MIN_CHARS = 24
@@ -926,32 +1382,96 @@ def section_label(chunk: dict[str, Any]) -> str:
     return title or SECTION_LABELS.get(str(chunk.get("sectionType") or ""), "正文")
 
 
-def section_breakdown(scan: dict[str, Any], rows: list[dict[str, Any]], limit: int = 12) -> list[dict[str, Any]]:
-    """Per-section character totals and weighted AI rate, ordered by contribution to the overall rate."""
-    sections: dict[str, dict[str, Any]] = {}
+def chapter_label(chunk: dict[str, Any]) -> str:
+    return str(chunk.get("chapterTitle") or "").strip() or section_label(chunk)
+
+
+def _section_totals(scan: dict[str, Any], rows: list[dict[str, Any]], judged: set[str] | None = None) -> dict[str, dict[str, Any]]:
+    """Per chapter (and per subsection inside it): characters, flagged characters, weighted value."""
+    chapters: dict[str, dict[str, Any]] = {}
+
+    def blank(label: str, order: int) -> dict[str, Any]:
+        return {"section": label, "order": order, "chars": 0, "suspiciousChars": 0, "weighted": 0.0, "fragments": 0}
+
     for order, chunk in enumerate(scan.get("chunks", [])):
-        label = section_label(chunk)
-        entry = sections.setdefault(label, {"section": label, "order": order, "chars": 0, "suspiciousChars": 0, "weighted": 0.0, "fragments": 0})
-        entry["chars"] += int(chunk.get("charCount") or count_chars(str(chunk.get("text") or "")))
+        if judged is not None and str(chunk.get("chunkId") or "") not in judged:
+            continue
+        chars = int(chunk.get("charCount") or count_chars(str(chunk.get("text") or "")))
+        entry = chapters.setdefault(chapter_label(chunk), {**blank(chapter_label(chunk), order), "subs": {}})
+        entry["chars"] += chars
+        sub = entry["subs"].setdefault(section_label(chunk), blank(section_label(chunk), order))
+        sub["chars"] += chars
     for row in rows:
-        entry = sections.get(section_label(row["chunk"]))
+        entry = chapters.get(chapter_label(row["chunk"]))
         if entry is None:
             continue
         chars = count_chars(row["text"])
-        entry["suspiciousChars"] += chars
-        entry["weighted"] += chars * row["result"].aigcValue
-        entry["fragments"] += 1
-    ranked = sorted((entry for entry in sections.values() if entry["fragments"]), key=lambda entry: (-entry["weighted"], entry["order"]))
-    return [
-        {
-            "section": entry["section"],
-            "chars": entry["chars"],
-            "suspiciousChars": entry["suspiciousChars"],
-            "aiRate": round(entry["weighted"] / max(1, entry["chars"]), 4),
-            "fragments": entry["fragments"],
-        }
-        for entry in ranked[:limit]
-    ]
+        for target in (entry, entry["subs"].get(section_label(row["chunk"]))):
+            if target is None:
+                continue
+            target["suspiciousChars"] += chars
+            target["weighted"] += chars * row["result"].aigcValue
+            target["fragments"] += 1
+    return chapters
+
+
+def _rate_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "section": entry["section"],
+        "chars": entry["chars"],
+        "suspiciousChars": entry["suspiciousChars"],
+        "aiRate": round(entry["weighted"] / max(1, entry["chars"]), 4),
+        "fragments": entry["fragments"],
+    }
+
+
+def section_breakdown(scan: dict[str, Any], rows: list[dict[str, Any]], limit: int = 12, judged: set[str] | None = None) -> list[dict[str, Any]]:
+    """Per-chapter character totals and weighted AI rate, ordered by contribution to the overall rate.
+
+    Each row lists up to three subsections that contribute most (``subsections``).
+    """
+    chapters = _section_totals(scan, rows, judged)
+    ranked = sorted((entry for entry in chapters.values() if entry["fragments"]), key=lambda entry: (-entry["weighted"], entry["order"]))
+    out = []
+    for entry in ranked[:limit]:
+        item = _rate_entry(entry)
+        subs = [sub for label, sub in entry["subs"].items() if sub["fragments"] and label != entry["section"]]
+        item["subsections"] = [_rate_entry(sub) for sub in sorted(subs, key=lambda sub: (-sub["weighted"], sub["order"]))[:3]]
+        out.append(item)
+    return out
+
+
+def chapter_rates(scan: dict[str, Any], rows: list[dict[str, Any]], judged: set[str] | None = None) -> dict[str, dict[str, Any]]:
+    """Every chapter's rate, in document order (kept in the summary for a later re-check)."""
+    chapters = _section_totals(scan, rows, judged)
+    return {label: {"chars": entry["chars"], "aiRate": _rate_entry(entry)["aiRate"]} for label, entry in sorted(chapters.items(), key=lambda kv: kv[1]["order"])}
+
+
+def delta_summary(previous: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any]:
+    """Compare two runs of this self-check on two versions of the same paper (not a platform result)."""
+    flagged = lambda values: {item["textHash"] for item in values if float(item.get("aigcValue") or 0) >= REPORT_MIN_VALUE}  # noqa: E731
+    before_values = previous.get("chunkValues") or []
+    after_values = summary.get("chunkValues") or []
+    before_hashes = {item["textHash"] for item in before_values}
+    before_flagged, after_flagged = flagged(before_values), flagged(after_values)
+    before_chapters = previous.get("chapterRates") or {}
+    after_chapters = summary.get("chapterRates") or {}
+    labels = list(after_chapters) + [label for label in before_chapters if label not in after_chapters]
+    return {
+        "previousAiRate": previous.get("aiRate"),
+        "aiRate": summary.get("aiRate"),
+        "previousCreatedAt": previous.get("createdAt"),
+        "chapters": [
+            {"chapter": label, "before": (before_chapters.get(label) or {}).get("aiRate"), "after": (after_chapters.get(label) or {}).get("aiRate")}
+            for label in labels
+        ],
+        "resolved": len(before_flagged - after_flagged),
+        "remaining": len(before_flagged & after_flagged),
+        "new": len(after_flagged - before_flagged),
+        "carriedChunks": sum(1 for item in after_values if item["textHash"] in before_hashes),
+        "rejudgedChunks": sum(1 for item in after_values if item["textHash"] not in before_hashes),
+        "note": "两次自查之间的对比，只说明本工具判断的变化；不是任何检测平台的结果。",
+    }
 
 
 def signal_stats(scan: dict[str, Any], limit: int = 10) -> list[dict[str, Any]]:
@@ -991,6 +1511,8 @@ def normalize_results(payload: Any) -> list[Result]:
     for item in raw_results:
         if not isinstance(item, dict):
             raise ValueError("each result must be an object")
+        if item.get("aigcValue") is None or item.get("aigcValue") == "":
+            continue  # an unfilled entry of a judging-pack skeleton: the chunk counts as not judged
         try:
             value = float(item.get("aigcValue"))
         except (TypeError, ValueError):
@@ -1023,6 +1545,62 @@ def normalize_results(payload: Any) -> list[Result]:
 
 def comparable_text(value: str) -> str:
     return re.sub(r"(?:\s|\u00a0|\u200b|\u200c|\u200d|\u2060|\u2063)+", "", value or "").strip()
+
+
+def results_files(paths: Iterable[Path]) -> list[Path]:
+    """Expand folders into their results files (results-NN.json from `sheet`, *.carried-results.json, \u2026)."""
+    files: list[Path] = []
+    for path in paths:
+        if path.is_dir():
+            files.extend(sorted(item for item in path.glob("*.json") if "result" in item.name.lower()))
+        else:
+            files.append(path)
+    if not files:
+        raise ValueError("no results JSON found")
+    return files
+
+
+def merge_results(paths: Iterable[Path]) -> tuple[list[Result], list[str]]:
+    """Results from several files; a later file wins for the same chunkId. Returns (results, duplicate ids)."""
+    merged: dict[str, Result] = {}
+    duplicates: list[str] = []
+    for path in results_files(paths):
+        for result in normalize_results(load_json(path)):
+            if result.chunkId in merged:
+                duplicates.append(result.chunkId)
+            merged[result.chunkId] = result
+    return list(merged.values()), sorted(set(duplicates))
+
+
+class IncompleteResults(ValueError):
+    """Some chunks have no judgment: the overall rate would be too low, so no report is written."""
+
+    def __init__(self, cover: dict[str, Any]) -> None:
+        self.coverage = cover
+        missing = cover["missingChunkIds"]
+        shown = ", ".join(missing[:20]) + (f" \u2026 (+{len(missing) - 20})" if len(missing) > 20 else "")
+        super().__init__(
+            f"{len(missing)} of {cover['chunks']} chunks have no result: {shown}. Judge them (every chunk needs an entry, "
+            "low values included), or pass --allow-partial to report over the judged text only (the report then says so)."
+        )
+
+
+def coverage(scan: dict[str, Any], results: list[Result]) -> dict[str, Any]:
+    judged = {result.chunkId for result in results}
+    chunks = scan.get("chunks", [])
+    chars = lambda chunk: int(chunk.get("charCount") or count_chars(str(chunk.get("text") or "")))  # noqa: E731
+    missing = [str(chunk.get("chunkId") or "") for chunk in chunks if str(chunk.get("chunkId") or "") not in judged]
+    total = sum(chars(chunk) for chunk in chunks)
+    judged_chars = sum(chars(chunk) for chunk in chunks if str(chunk.get("chunkId") or "") in judged)
+    return {
+        "chunks": len(chunks),
+        "judged": len(chunks) - len(missing),
+        "judgedChars": judged_chars,
+        "totalChars": total,
+        "ratio": round(judged_chars / total, 4) if total else 1.0,
+        "complete": not missing,
+        "missingChunkIds": missing,
+    }
 
 
 def build_report_fragments(text: str) -> list[str]:
@@ -1119,36 +1697,112 @@ def get_report_rows(scan: dict[str, Any], results: list[Result]) -> list[dict[st
     return rows
 
 
-def calculate_summary(scan: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
+def calculate_summary(
+    scan: dict[str, Any],
+    rows: list[dict[str, Any]],
+    results: list[Result] | None = None,
+    cover: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    partial = cover is not None and not cover["complete"]
+    judged = {result.chunkId for result in results} if partial and results is not None else None
     total_chars = int(scan.get("totalChars") or 0)
     if total_chars <= 0:
         total_chars = sum(int(chunk.get("charCount") or count_chars(str(chunk.get("text") or ""))) for chunk in scan.get("chunks", []))
+    if partial:
+        total_chars = int(cover["judgedChars"])  # a partial report is a rate over the judged text only
     total_chars = max(1, total_chars)
     suspicious_chars = sum(count_chars(row["text"]) for row in rows)
     weighted_score = sum(count_chars(row["text"]) * row["result"].aigcValue for row in rows)
     ai_rate = weighted_score / total_chars
     suspicious_ai_rate = suspicious_chars / total_chars
-    return {
+    by_id = {result.chunkId: result for result in results or []}
+    summary = {
         "aiRate": round(max(0.0, min(1.0, ai_rate)), 4),
         "suspiciousAiRate": round(max(0.0, min(1.0, suspicious_ai_rate)), 4),
         "humanRate": round(max(0.0, min(1.0, 1 - ai_rate)), 4),
         "suspiciousChars": suspicious_chars,
         "totalChars": total_chars,
         "fragmentCount": len(rows),
-        "sectionBreakdown": section_breakdown(scan, rows),
+        "sectionBreakdown": section_breakdown(scan, rows, judged=judged),
         "topSignals": signal_stats(scan),
         "internalRepetition": list(scan.get("internalRepetition") or []),
+        "skipped": list(scan.get("skipped") or []),
+        "chapterRates": chapter_rates(scan, rows, judged=judged),
+        "chunkValues": [
+            {
+                "chunkId": chunk.get("chunkId"),
+                "textHash": chunk.get("textHash") or text_hash(str(chunk.get("text") or "")),
+                "aigcValue": by_id[str(chunk.get("chunkId"))].aigcValue,
+                "chapter": chapter_label(chunk),
+            }
+            for chunk in scan.get("chunks", [])
+            if str(chunk.get("chunkId")) in by_id
+        ],
     }
+    if cover is not None:
+        summary["coverage"] = cover
+    return summary
+
+
+def coverage_banner(summary: dict[str, Any]) -> str:
+    cover = summary.get("coverage") or {}
+    if not cover or cover.get("complete", True):
+        return ""
+    return (
+        f"仅判断了 {percent(float(cover.get('ratio') or 0))} 的正文（{cover.get('judged')}/{cover.get('chunks')} 段），"
+        "本报告的比例只针对已判断的部分，未判断的段落不计入。"
+    )
+
+
+def skipped_line(summary: dict[str, Any]) -> str:
+    items = [item for item in summary.get("skipped") or [] if item.get("kind") not in ("short",)]
+    if not items:
+        return ""
+    return "未纳入检测的内容：" + "；".join(f"{item.get('label') or item['kind']} {item['paragraphs']} 段（{item['chars']} 字）" for item in items[:8])
+
+
+def delta_rows(delta: dict[str, Any]) -> list[tuple[str, str, str]]:
+    show = lambda value: "-" if value is None else percent(float(value))  # noqa: E731
+    return [(str(item["chapter"]), show(item["before"]), show(item["after"])) for item in delta.get("chapters") or [] if item["before"] is not None or item["after"] is not None]
+
+
+def delta_headline(delta: dict[str, Any]) -> str:
+    before = delta.get("previousAiRate")
+    return (
+        f"AI 率（参考）{percent(float(before)) if before is not None else '-'} → {percent(float(delta.get('aiRate') or 0))}；"
+        f"上次标出的片段已消除 {delta['resolved']} 处、仍在 {delta['remaining']} 处，新出现 {delta['new']} 处；"
+        f"沿用判断 {delta['carriedChunks']} 段，重新判断 {delta['rejudgedChunks']} 段。"
+    )
+
+
+def breakdown_rows(sections: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any], bool]]:
+    rows: list[tuple[str, dict[str, Any], bool]] = []
+    for item in sections:
+        rows.append((str(item["section"]), item, False))
+        for sub in item.get("subsections") or []:
+            rows.append((f"└ {sub['section']}", sub, True))
+    return rows
 
 
 def html_extra_sections(summary: dict[str, Any]) -> str:
     parts: list[str] = []
+    delta = summary.get("delta")
+    if delta:
+        body = "\n".join(f"<tr><td>{html.escape(chapter)}</td><td class=\"num\">{before}</td><td class=\"num\">{after}</td></tr>" for chapter, before, after in delta_rows(delta))
+        parts.append(
+            '  <div class="section-title">与上次自查对比</div>\n'
+            f'  <p>{html.escape(delta_headline(delta))}</p>\n'
+            '  <table class="mini"><thead><tr><th>章节</th><th>上次</th><th>本次</th></tr></thead>'
+            f"<tbody>{body}</tbody></table>\n"
+            f'  <p class="reason">{html.escape(delta["note"])}</p>'
+        )
     sections = summary.get("sectionBreakdown") or []
     if sections:
         body = "\n".join(
-            f"<tr><td>{html.escape(str(item['section']))}</td><td>{item['chars']}</td><td>{item['suspiciousChars']}</td>"
-            f"<td class=\"num\">{percent(item['aiRate'])}</td></tr>"
-            for item in sections
+            ('<tr class="sub">' if sub else "<tr>")
+            + f"<td>{html.escape(label)}</td><td>{item['chars']}</td><td>{item['suspiciousChars']}</td>"
+            + f"<td class=\"num\">{percent(item['aiRate'])}</td></tr>"
+            for label, item, sub in breakdown_rows(sections)
         )
         parts.append(
             '  <div class="section-title">章节分布（按对全文 AI 率的贡献排序）</div>\n'
@@ -1179,6 +1833,9 @@ def html_extra_sections(summary: dict[str, Any]) -> str:
             '  <table class="mini"><thead><tr><th style="width:44%">首次出现</th><th style="width:44%">再次出现</th><th>相似度</th></tr></thead>'
             f"<tbody>{body}</tbody></table>"
         )
+    skipped = skipped_line(summary)
+    if skipped:
+        parts.append(f'  <p class="reason">{html.escape(skipped)}</p>')
     return "\n".join(parts)
 
 
@@ -1232,6 +1889,8 @@ def render_html(scan: dict[str, Any], rows: list[dict[str, Any]], summary: dict[
     table.mini td {{ word-break: break-all; }}
     table.mini td.num {{ white-space: nowrap; color: #d93025; font-weight: 700; }}
     .site-link {{ color: #1a73e8; text-decoration: underline; }}
+    .banner {{ border: 1px solid #f0b429; background: #fff8e1; color: #8a5a00; padding: 3mm 4mm; margin-bottom: 5mm; font-weight: 700; }}
+    tr.sub td {{ color: #5f6368; font-size: 11px; }}
   </style>
 </head>
 <body>
@@ -1245,6 +1904,7 @@ def render_html(scan: dict[str, Any], rows: list[dict[str, Any]], summary: dict[
     <div style="grid-column:1 / -1">检测范围：{html.escape(DETECTION_SCOPE)}</div>
   </section>
   <div class="section-title">检测结果</div>
+  {f'<div class="banner">{html.escape(coverage_banner(summary))}</div>' if coverage_banner(summary) else ''}
   <section class="metrics">
     <div class="metric"><strong>{percent(summary["aiRate"])}</strong><span>AI率</span></div>
     <div class="metric"><strong>{percent(summary["suspiciousAiRate"])}</strong><span>疑似AI率</span></div>
@@ -1462,7 +2122,7 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
             pill("AIGC 写作检测", blue_dark, colors.white),
             Spacer(1, 2.5 * mm),
             Paragraph("AI-check / EasyIdea 论文AI率检测报告", title_style),
-            Paragraph("独立解析 DOCX / Markdown / LaTeX · 可选择文本 PDF · 结果仅供参考", subtitle_style),
+            Paragraph("独立解析 DOCX / Markdown / LaTeX / PDF · 可选择文本报告 · 结果仅供参考", subtitle_style),
             Spacer(1, 3 * mm),
             meta_table,
         ]
@@ -1566,11 +2226,18 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
 
     def extra_pdf_sections() -> list[Any]:
         out: list[Any] = []
+        delta = summary.get("delta")
+        if delta:
+            data = [[paragraph(chapter, body_style), paragraph(before, score_style), paragraph(after, score_style)] for chapter, before, after in delta_rows(delta)]
+            out += [section_title("与上次自查对比"), Spacer(1, 3 * mm), paragraph(delta_headline(delta), body_style), Spacer(1, 2 * mm)]
+            if data:
+                out += [mini_table(["章节", "上次", "本次"], data, [0.6, 0.2, 0.2]), Spacer(1, 2 * mm)]
+            out += [paragraph(delta["note"], note_style), Spacer(1, 6 * mm)]
         sections = summary.get("sectionBreakdown") or []
         if sections:
             data = [
-                [paragraph(item["section"], body_style), paragraph(item["chars"], score_style), paragraph(item["suspiciousChars"], score_style), paragraph(percent(item["aiRate"]), score_style)]
-                for item in sections
+                [paragraph(label, reason_style if sub else body_style), paragraph(item["chars"], score_style), paragraph(item["suspiciousChars"], score_style), paragraph(percent(item["aiRate"]), score_style)]
+                for label, item, sub in breakdown_rows(sections)
             ]
             out += [section_title("章节分布（按对全文 AI 率的贡献排序）"), Spacer(1, 3 * mm), mini_table(["章节", "字数", "疑似字数", "章节AI率"], data, [0.52, 0.14, 0.16, 0.18]), Spacer(1, 6 * mm)]
         signals = summary.get("topSignals") or []
@@ -1597,6 +2264,9 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
                 mini_table(["首次出现", "再次出现", "相似度"], data, [0.43, 0.43, 0.14]),
                 Spacer(1, 6 * mm),
             ]
+        skipped = skipped_line(summary)
+        if skipped:
+            out += [paragraph(skipped, note_style), Spacer(1, 6 * mm)]
         return out
 
     detection_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -1609,6 +2279,15 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
         Spacer(1, 6 * mm),
         section_title("检测结果"),
         Spacer(1, 3 * mm),
+        *(
+            [Table([[paragraph(coverage_banner(summary), body_style)]], colWidths=[doc.width], style=TableStyle([
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FFF8E1")),
+                ("BOX", (0, 0), (-1, -1), 0.8, colors.HexColor("#F0B429")),
+                ("LEFTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ])), Spacer(1, 3 * mm)]
+            if coverage_banner(summary)
+            else []
+        ),
         metric_table(),
         Spacer(1, 6 * mm),
         section_title(f"疑似片段分布图（{summary['fragmentCount']} 段）"),
@@ -1708,11 +2387,33 @@ def annotated_docx_name(source: Path) -> str:
     return f"{source.stem}.AI-check-comments.docx"
 
 
-def generate_report(scan_path: Path, results_path: Path, out_dir: Path, annotate: bool = True) -> dict[str, Any]:
+def generate_report(
+    scan_path: Path,
+    results_path: Path | Iterable[Path],
+    out_dir: Path,
+    annotate: bool = True,
+    *,
+    allow_partial: bool = False,
+    previous: Path | None = None,
+) -> dict[str, Any]:
+    """Render HTML/PDF from a scan and the assistant's results (one or several files, or a folder).
+
+    Every chunk needs a result: otherwise skipped chunks would silently lower the overall rate.
+    ``allow_partial`` reports over the judged text instead, with a banner saying so.
+    """
     scan = load_json(scan_path)
-    results = normalize_results(load_json(results_path))
+    paths = [results_path] if isinstance(results_path, (str, Path)) else list(results_path)
+    results, duplicates = merge_results(Path(path) for path in paths)
+    cover = coverage(scan, results)
+    if not cover["complete"] and not allow_partial:
+        raise IncompleteResults(cover)
     rows = get_report_rows(scan, results)
-    summary = calculate_summary(scan, rows)
+    summary = calculate_summary(scan, rows, results, cover)
+    summary["createdAt"] = datetime.now().astimezone().isoformat(timespec="seconds")
+    if duplicates:
+        summary["duplicateChunkIds"] = duplicates
+    if previous is not None:
+        summary["delta"] = delta_summary(load_json(Path(previous)), summary)
     out_dir.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     html_path = out_dir / f"AI-check-EasyIdea-AI-rate-report-{timestamp}.html"
@@ -1820,26 +2521,136 @@ def command_compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def write_sheets(scan: dict[str, Any], out_dir: Path, pack_chars: int = 12000, only_changed: bool = False) -> dict[str, Any]:
+    """Judging packs for long papers: judge-NN.md to read, results-NN.json skeletons to fill.
+
+    Packs break at chapter boundaries where possible. A skeleton entry left at ``aigcValue: null``
+    counts as not judged, so `report` refuses to run until every chunk has a value.
+    """
+    chunks = list(scan.get("chunks", []))
+    if only_changed:
+        changed = set((scan.get("recheck") or {}).get("changedChunkIds") or [])
+        if not scan.get("recheck"):
+            raise ValueError("--only-changed needs a scan made with --previous")
+        chunks = [chunk for chunk in chunks if chunk.get("chunkId") in changed]
+    packs: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
+    size = 0
+    for chunk in chunks:
+        chars = int(chunk.get("charCount") or 0)
+        new_chapter = current and chapter_label(chunk) != chapter_label(current[-1])
+        if current and (size + chars > pack_chars or (new_chapter and size >= pack_chars * 0.5)):
+            packs.append(current)
+            current, size = [], 0
+        current.append(chunk)
+        size += chars
+    if current:
+        packs.append(current)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written = []
+    for number, pack in enumerate(packs, start=1):
+        md_path = out_dir / f"judge-{number:02d}.md"
+        json_path = out_dir / f"results-{number:02d}.json"
+        lines = [
+            f"# 判断包 {number:02d} / Judging pack {number:02d}",
+            "",
+            f"{pack[0]['chunkId']} – {pack[-1]['chunkId']}，{len(pack)} 段，{sum(int(c.get('charCount') or 0) for c in pack)} 字。",
+            f"每段都要在 {json_path.name} 里填 aigcValue（0–1，低值也要填）、verdict、sensitivity、reason、signals。",
+            "",
+        ]
+        for chunk in pack:
+            features = chunk.get("traceFeatures") or {}
+            where = " › ".join(chunk.get("sectionPath") or []) or section_label(chunk)
+            lines.append(f"## {chunk['chunkId']} · {where} · {chunk.get('sectionRole', 'other')} · {chunk.get('lang', 'zh')}")
+            if features.get("riskSignals"):
+                lines.append(f"- 风险信号：{'、'.join(features['riskSignals'])}")
+            if features.get("mitigatingSignals"):
+                lines.append(f"- 缓和信号：{'、'.join(features['mitigatingSignals'])}")
+            if features.get("contextNotes"):
+                lines.append(f"- 上下文提示：{'、'.join(features['contextNotes'])}")
+            if chunk.get("previousValue") is not None:
+                lines.append(f"- 上次判断（仅供参考）：{chunk['previousValue']}")
+            lines += ["", str(chunk.get("text") or ""), ""]
+        md_path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+        skeleton = [
+            {"chunkId": chunk["chunkId"], "aigcValue": None, "verdict": "", "sensitivity": "", "reason": "", "signals": []}
+            for chunk in pack
+        ]
+        write_json(json_path, {"results": skeleton})
+        written.append({"pack": str(md_path.resolve()), "results": str(json_path.resolve()), "chunks": len(pack), "chars": sum(int(c.get("charCount") or 0) for c in pack)})
+    return {"outDir": str(out_dir.resolve()), "packs": written, "chunks": len(chunks)}
+
+
 def command_scan(args: argparse.Namespace) -> int:
     source = Path(args.docx)
-    data = scan_docx(source, title=args.title, author=args.author, max_chars=args.max_chars, include_tables=args.include_tables)
+    previous = load_json(Path(args.previous)) if args.previous else None
+    previous_results = load_json(Path(args.previous_results)) if args.previous_results else None
+    if args.previous_results and not args.previous:
+        raise ValueError("--previous-results needs --previous (the earlier scan JSON)")
+    data = scan_docx(
+        source,
+        title=args.title,
+        author=args.author,
+        max_chars=args.max_chars,
+        include_tables=args.include_tables,
+        include_appendix=args.include_appendix,
+        only_sections=args.only_section,
+        exclude_sections=args.exclude_section,
+        previous=previous,
+        previous_results=previous_results,
+    )
+    carried_path = ""
+    recheck = data.get("recheck")
+    if recheck is not None:
+        carried = recheck.pop("carriedResults")
+        if args.out and carried:
+            out = Path(args.out)
+            carried_file = out.with_name(f"{out.stem}.carried-results.json")
+            write_json(carried_file, {"results": carried, "carriedFrom": str(Path(args.previous_results).resolve()) if args.previous_results else ""})
+            carried_path = str(carried_file.resolve())
+            recheck["carriedResultsPath"] = carried_path
     if args.out:
         write_json(Path(args.out), data)
-    brief = {
+    brief: dict[str, Any] = {
         "scanPath": str(Path(args.out).resolve()) if args.out else "",
         "chunks": len(data["chunks"]),
         "totalChars": data["totalChars"],
         "internalRepetition": len(data["internalRepetition"]),
+        "skipped": [f"{item['label']}: {item['paragraphs']} 段 / {item['chars']} 字" for item in data.get("skipped", []) if item["kind"] != "short"],
     }
-    for key in ("includedFiles", "missingIncludes"):
+    for key in ("includedFiles", "missingIncludes", "extraction"):
         if data.get(key):
             brief[key] = data[key]
+    if recheck is not None:
+        brief["carriedChunks"] = recheck["carriedChunks"]
+        brief["changedChunkIds"] = recheck["changedChunkIds"]
+        if carried_path:
+            brief["carriedResultsPath"] = carried_path
     print(json.dumps(data if not args.out else brief, ensure_ascii=False, indent=2))
     return 0
 
 
 def command_report(args: argparse.Namespace) -> int:
-    output = generate_report(Path(args.scan_json), Path(args.results_json), Path(args.out_dir), annotate=not args.no_annotate)
+    try:
+        output = generate_report(
+            Path(args.scan_json),
+            [Path(path) for path in args.results_json],
+            Path(args.out_dir),
+            annotate=not args.no_annotate,
+            allow_partial=args.allow_partial,
+            previous=Path(args.previous) if args.previous else None,
+        )
+    except IncompleteResults as exc:
+        print(f"AI-check: {exc}", file=sys.stderr)
+        print(json.dumps({"error": "incomplete-results", "coverage": exc.coverage}, ensure_ascii=False, indent=2))
+        return 2
+    print(json.dumps(output, ensure_ascii=False, indent=2))
+    return 0
+
+
+def command_sheet(args: argparse.Namespace) -> int:
+    output = write_sheets(load_json(Path(args.scan_json)), Path(args.out_dir), pack_chars=args.pack_chars, only_changed=args.only_changed)
     print(json.dumps(output, ensure_ascii=False, indent=2))
     return 0
 
@@ -1867,21 +2678,35 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="AI-check deterministic DOCX scanner and report generator")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    scan = sub.add_parser("scan", help="read DOCX/Markdown/LaTeX/TXT and write chunk/traceFeatures JSON")
-    scan.add_argument("docx", help="source .docx, .md, .tex or .txt path")
+    scan = sub.add_parser("scan", help="read DOCX/Markdown/LaTeX/TXT/PDF and write chunk/traceFeatures JSON")
+    scan.add_argument("docx", help="source .docx, .md, .tex, .txt or .pdf path")
     scan.add_argument("--out", help="output scan JSON path")
     scan.add_argument("--title", help="override document title")
     scan.add_argument("--author", help="override author")
     scan.add_argument("--max-chars", type=int, default=MAX_CHARS_PER_CHUNK, help="maximum Chinese-aware chars per chunk")
     scan.add_argument("--include-tables", action="store_true", help="also scan text inside tables (skipped by default)")
+    scan.add_argument("--include-appendix", action="store_true", help="judge appendices as body text (skipped by default)")
+    scan.add_argument("--only-section", action="append", metavar="REGEX", help="only chunks whose chapter › section path matches (repeatable)")
+    scan.add_argument("--exclude-section", action="append", metavar="REGEX", help="leave out chunks whose chapter › section path matches (repeatable)")
+    scan.add_argument("--previous", metavar="SCAN_JSON", help="re-check: the scan JSON of the earlier version")
+    scan.add_argument("--previous-results", metavar="RESULTS_JSON", help="re-check: results of the earlier version; unchanged chunks keep them")
     scan.set_defaults(func=command_scan)
 
     report = sub.add_parser("report", help="render HTML/PDF report from scan JSON and assistant results JSON")
     report.add_argument("scan_json", help="scan JSON path")
-    report.add_argument("results_json", help="assistant-provided results JSON path")
+    report.add_argument("results_json", nargs="+", help="results JSON file(s) or a folder of results-NN.json; a later file wins")
     report.add_argument("--out-dir", required=True, help="output directory")
     report.add_argument("--no-annotate", action="store_true", help="DOCX: do not write the copy with one Word comment per flagged passage")
+    report.add_argument("--allow-partial", action="store_true", help="report even if some chunks have no result (rate over judged text, with a banner)")
+    report.add_argument("--previous", metavar="SUMMARY_JSON", help="summary JSON of an earlier self-check: adds a comparison block")
     report.set_defaults(func=command_report)
+
+    sheet = sub.add_parser("sheet", help="split a long paper into judging packs (judge-NN.md + results-NN.json skeletons)")
+    sheet.add_argument("scan_json", help="scan JSON path")
+    sheet.add_argument("--out-dir", required=True, help="folder for the packs")
+    sheet.add_argument("--pack-chars", type=int, default=12000, help="characters per pack (default 12000)")
+    sheet.add_argument("--only-changed", action="store_true", help="re-check: only chunks changed since the --previous scan")
+    sheet.set_defaults(func=command_sheet)
 
     annotate = sub.add_parser("annotate", help="DOCX: write a copy with one Word comment (批注) per flagged passage")
     annotate.add_argument("scan_json", help="scan JSON path")

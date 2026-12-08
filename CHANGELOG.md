@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.5.0 (2026-12-08)
+
+- Re-check a revision: `scan --previous <scan.json> --previous-results <results.json>` keeps the earlier
+  judgment for every chunk whose text is unchanged (`textHash`), writes `<scan>.carried-results.json`
+  and lists `changedChunkIds`; a lightly edited chunk shows `previousValue` as a hint.
+  `report --previous <summary.json>` adds a before/after block (overall and per-chapter rate, flagged
+  passages resolved / remaining / new). The summary JSON now keeps `chapterRates` and `chunkValues`.
+- Thesis and journal structure: heading levels from Word outline levels and heading styles, Markdown `#`
+  levels, LaTeX `\chapter`/`\section`/`\subsection`, and numbered headings (`第一章`, `一、`, `（一）`,
+  `1.1`, `Chapter 3`, Roman numerals). Chunks carry `chapterTitle`, `sectionPath`, `sectionRole`, `lang`
+  and `textHash`, and never merge across chapters or languages. Fund/author/classification lines,
+  keywords, inline 【摘要】 labels, the appendix, originality declarations, publications during study,
+  acknowledgements and symbol/figure lists are skipped and listed in `skipped` (also shown in the report).
+  New scan options `--include-appendix`, `--only-section`, `--exclude-section`. The document title no
+  longer becomes "摘 要".
+- Coverage: `report` refuses results that miss chunks (exit code 2 with `coverage` and
+  `missingChunkIds`); `--allow-partial` reports over the judged text with a banner. `report` accepts
+  several results files or a folder. New `sheet` command writes chapter-sized judging packs
+  (`judge-NN.md`) with `results-NN.json` skeletons (`--only-changed` for re-checks). Batch mode marks
+  unfinished papers `partial` with a coverage column.
+- Per-chapter breakdown with the top three subsections under each chapter.
+- Context notes (`traceFeatures.contextNotes`): `论文结构说明`, `步骤描述`, `符号说明`, `引文占比高`,
+  `本章小结` explain formulaic but legitimate wording; thesis roadmaps and symbol lists no longer raise
+  the uniform-rhythm signal.
+- PDF input (report only, optional `pypdf`): text layer only, running headers/footers and page numbers
+  removed, wrapped lines rejoined; scanned PDFs are refused and rewrites refuse PDF sources. Batch mode
+  skips a PDF that has a same-name source file beside it.
+- Scan JSON `schemaVersion` 2.
+
 ## 0.4.0 (2026-11-22)
 
 - Multi-file LaTeX theses: `scan main.tex` follows `\input`, `\include`, `\subfile`, `\import` and

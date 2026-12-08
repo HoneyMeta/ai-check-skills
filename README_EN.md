@@ -4,7 +4,7 @@
 
 <h3>AI-writing self-check reports for papers, with reasons you can see</h3>
 
-<p>An open-source skill for Claude Code, Codex, OpenCode and other AI assistants: it reads Word, LaTeX or Markdown,
+<p>An open-source skill for Claude Code, Codex, OpenCode and other AI assistants: it reads Word, LaTeX, Markdown or PDF,
 <br/>flags template-like, vague or unsupported passages with explainable signals, writes a PDF / HTML report, and
 rewrites only after you confirm.</p>
 
@@ -22,12 +22,13 @@ rewrites only after you confirm.</p>
 </div>
 
 > [!TIP]
-> **New in v0.4**: multi-file LaTeX theses (just pass `main.tex`), an annotated Word copy (one comment per flagged
-> passage, text untouched), and batch mode for a whole folder with a summary table. [Read more →](#-new-in-v04)
+> **New in v0.5**: re-check a revised version (only edited passages are judged again, the report shows before/after),
+> thesis and journal structure (chapter › section; appendix, declarations, acknowledgements and author/fund lines left
+> out), judging packs for long papers with no silent gaps in the rate, and text-layer PDF input. [Read more →](#-new-in-v05)
 
 AI-check Skills is an open-source agent skill (Codex, Claude Code, OpenCode, …) for AI-writing
 self-check reports, AI-writing style reduction, and cleanup of repeated sentences in academic papers.
-It reads Word/DOCX, Markdown, LaTeX or TXT, generates a polished, selectable-text PDF/HTML report, and
+It reads Word/DOCX, Markdown, LaTeX, TXT or text-layer PDF, generates a polished, selectable-text PDF/HTML report, and
 applies confirmed revisions to a new file only after user approval. It is a writing-quality tool: it
 points at template-like, vague or unsupported sentences so you can make them specific. It does not
 promise to pass any detector.
@@ -57,7 +58,7 @@ skills installer `npx skills add HoneyMeta/ai-check-skills`, or copy the `ai-che
 client's skills directory, e.g. `~/.claude/skills/` (Claude Code), `~/.agents/skills/` or a project's
 `.agents/skills/` (Codex, Gemini CLI and other Agent Skills clients), `~/.config/opencode/skills/`
 (OpenCode). Check your client's docs for the exact path. Dependencies (Python 3.10+):
-`python -m pip install -U "python-docx>=1.2" "reportlab>=4"` (the annotated Word copy needs python-docx 1.2+).
+`python -m pip install -U "python-docx>=1.2" "reportlab>=4"` (the annotated Word copy needs python-docx 1.2+). PDF input also needs `python -m pip install pypdf` (optional).
 
 ## 🚀 Quick Start
 
@@ -79,14 +80,24 @@ and only write a rewritten DOCX after you approve the replacement plan. Other pr
 ```text
 Use ai-check-skills on C:\papers\thesis\main.tex (chapters are in the chapters folder).
 Use ai-check-skills to check every paper in C:\papers\class-2026 and give me a summary table.
+I revised the paper per the report: re-check C:\papers\main.v2.docx, judge only what changed and compare with last time.
+Check only chapters 3 and 4.
 ```
 
 ## ✨ Highlights
 
-- Reads `.docx`, `.md`, `.tex` and `.txt` in document order (DOCX content controls included, tables
+- Reads `.docx`, `.md`, `.tex`, `.txt` and `.pdf` in document order (DOCX content controls included, tables
   skipped by default; Markdown code blocks/tables and LaTeX comments, floats, display math and the
-  bibliography are skipped). Word heading styles, Markdown `#` headings and LaTeX `\section{}` become
-  section titles, and acknowledgements are excluded. Works for Chinese and English papers.
+  bibliography are skipped; PDFs need a text layer, running headers, footers and page numbers are removed
+  and wrapped lines rejoined, scanned PDFs are refused). Works for Chinese and English papers.
+- Understands thesis and journal layouts: Word heading styles and outline levels, Markdown `#` levels,
+  LaTeX `\chapter`/`\section`, and numbered headings (`第一章`, `一、`, `（一）`, `1.1`, `Chapter 3`) give each
+  passage its chapter › section. Appendix, originality declaration, publications during study,
+  acknowledgements, symbol lists and fund/author lines are left out, and the report says what was skipped.
+  `--only-section`, `--exclude-section` and `--include-appendix` narrow or widen the check.
+- Context notes for formulaic but legitimate wording (thesis roadmaps, procedures with parameters, symbol
+  definitions, quotation-heavy passages, chapter summaries), so genre conventions are not mistaken for AI
+  style. The English abstract of a Chinese thesis is judged on its own.
 - Splits long academic text into reviewable chunks.
 - Extracts explainable AI-writing signals such as template phrases, dense connectors, generic
   claims, and uniform sentence rhythm. New in v0.3: "不是…而是…" / "It's not just X, it's Y"
@@ -96,8 +107,8 @@ Use ai-check-skills to check every paper in C:\papers\class-2026 and give me a s
   quantitative results.
 - Lets the active AI assistant judge `aigcValue`, verdict, reason, and signals in the visible
   conversation.
-- Generates a polished AI-rate report as HTML and selectable-text PDF, with a per-section breakdown
-  ranked by contribution, the most frequent writing patterns, and repeated sentences inside the same
+- Generates a polished AI-rate report as HTML and selectable-text PDF, with a per-chapter breakdown
+  ranked by contribution (top subsections under each chapter), the most frequent writing patterns, and repeated sentences inside the same
   paper (an in-document check, not a plagiarism check).
 - Applies user-confirmed replacements to a new DOCX without modifying the original document. Only the
   changed characters are rewritten, so bold text, superscript citations, equations, images and fields
@@ -110,6 +121,12 @@ Use ai-check-skills to check every paper in C:\papers\class-2026 and give me a s
 - DOCX reports come with an annotated Word copy: one comment per flagged passage, text unchanged.
 - Multi-file LaTeX projects are scanned and rewritten as a whole; a folder of papers can be checked in
   one batch with a summary table.
+- Long papers: `sheet` writes judging packs split at chapter boundaries, each with a results skeleton,
+  so the work can span several sessions. `report` requires a result for every passage and names the
+  missing ones, instead of reporting a rate that is too low.
+- Re-check: a new version is compared with the previous scan; unchanged passages keep their earlier
+  judgment and the report shows the rate before and after, per-chapter changes and how many flagged
+  passages were resolved, remain or are new.
 - Supports Codex, Claude Code, OpenCode, and similar agent runtimes that can run local scripts.
 
 ## 🧭 Independent pipeline
@@ -124,7 +141,28 @@ rendering, or screenshot rendering.
 The scripts do not call AI models and do not produce a final AI probability by themselves. The AI
 assistant remains responsible for judgment and rewriting so the user can see the reasoning.
 
-## 🆕 New in v0.4
+## 🆕 New in v0.5
+
+- **Re-check a revision**: `scan new.docx --previous scan1.json --previous-results results1.json` carries the
+  earlier judgment over for every unchanged passage, so only edited passages are judged again.
+  `report … --previous <first summary.json>` adds a comparison block: overall and per-chapter rate before
+  and after, and flagged passages resolved / remaining / new.
+- **Thesis and journal structure**: chapter › section levels from Word outline levels, Markdown `#` levels,
+  LaTeX `\chapter` and numbered headings (`第一章`, `一、`, `（一）`, `1.1`, `Chapter 3`). Back matter
+  (appendix, declarations, publications, acknowledgements, symbol lists) and fund/author/classification lines
+  are skipped and listed in the report. The breakdown is per chapter with its top subsections.
+  New options: `--only-section`, `--exclude-section`, `--include-appendix`.
+- **No silent gaps**: `report` refuses results that miss passages and lists them; `--allow-partial` reports
+  over the judged text only, with a banner. `sheet` writes chapter-sized judging packs; `report` accepts
+  several results files or a folder. In batch mode an unfinished paper is marked `partial`.
+- **Context notes**: thesis roadmaps, procedures, symbol definitions, quotations and chapter summaries are
+  marked so their formulaic wording is not counted as AI style. English abstracts are their own passages.
+- **PDF input** (report only): reads the text layer with pypdf, removes running headers, footers and page
+  numbers, rejoins wrapped lines; scanned PDFs are refused. Rewrites still need the Word/LaTeX source.
+
+<details>
+<summary><b>New in v0.4</b></summary>
+
 
 - **Multi-file LaTeX theses**: pass `main.tex` and `\input`, `\include`, `\subfile` and `\import` are
   followed in reading order; missing chapter files are listed. Rewrites take `--out-dir`: sentences are
@@ -137,6 +175,8 @@ assistant remains responsible for judgment and rewriting so the user can see the
   AI-check outputs and chapter `.tex` files that a main file includes); after the assistant judges
   them, `ai_batch.py report` writes each report plus one summary table (`batch-summary.html` / `.csv`
   for Excel / `.json`), sorted by reference AI rate.
+
+</details>
 
 Full history: [CHANGELOG.md](CHANGELOG.md).
 

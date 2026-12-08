@@ -1,8 +1,8 @@
 interface:
   display_name: "AI-check"
-  short_description: "AI-writing self-check reports for DOCX, Markdown and LaTeX, one paper or a folder."
+  short_description: "AI-writing self-check reports for DOCX, Markdown, LaTeX and PDF, with re-checks."
   brand_color: "#4B89DC"
-  default_prompt: "Use $ai-check to generate an AI-writing-rate report for this paper (Word, Markdown or LaTeX), then ask before revising it."
+  default_prompt: "Use $ai-check to generate an AI-writing-rate report for this paper (Word, Markdown, LaTeX or PDF), then ask before revising it."
 
 policy:
   allow_implicit_invocation: true

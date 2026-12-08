@@ -63,6 +63,20 @@ Each English signal is weak evidence on its own; many of these words are legitim
 - Explicit scope or limitations: constraints, scenarios, selected method boundaries, or authorial
   tradeoffs.
 
+## Context Notes
+
+`traceFeatures.contextNotes` explain wording that is formulaic because the genre requires it. They
+are not mitigating signals and never change a value by themselves; they tell the judge not to count
+the matching pattern as evidence.
+
+| Note | When it is set | Consequence |
+| --- | --- | --- |
+| `论文结构说明` | three or more chapter references (第一章…, Chapter 2…) in one passage | a thesis roadmap; the uniform-rhythm signal is not raised |
+| `步骤描述` | sequence words (首先/其次/最后, first/then/finally, 第N步) on steps that carry numbers, units or method names | a procedure, so the sequence words are not template connectors |
+| `符号说明` | three or more definitions such as `x 表示…`, `W 为…`, `σ denotes…` | symbol lists are uniform by nature; the uniform-rhythm signal is not raised |
+| `引文占比高` | at least 40% of the passage is inside quotation marks | interview quotes or quoted sources: judge the author's own sentences |
+| `本章小结` | the section title is 本章小结 / 小结 / Summary | a summary restates the chapter; restating is expected, generic value claims are not |
+
 ## Self-consistency Rule
 
 Reduction should remove the risk signals that caused high scores. A medium reduction that simply
@@ -76,8 +90,12 @@ increase AI-writing style.
   the same paper (shingle containment >= 0.8). Common causes are the abstract copied into the
   conclusion and chapter summaries repeating the introduction. This compares the paper with itself
   only; it is not a similarity/plagiarism check against other sources.
-- Section breakdown: suspicious characters and weighted rate per section, ranked by contribution to
-  the overall rate, so the user knows which chapter to revise first.
+- Chapter breakdown: suspicious characters and weighted rate per chapter (with its top three
+  subsections), ranked by contribution to the overall rate, so the user knows which chapter to revise
+  first.
+- Re-check delta (`report --previous`): overall and per-chapter rate before and after, and how many
+  flagged passages were resolved, remain or are new. Unchanged chunks keep their earlier judgment, so
+  the delta reflects the edited text only.
 - Before/after comparison (`compare`): signal counts, uniform-rhythm passages, citation marks and
   length before and after a revision. A revision that removes template phrases but adds uniform
   rhythm or drops citations is flagged.

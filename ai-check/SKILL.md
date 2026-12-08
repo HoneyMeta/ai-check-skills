@@ -1,13 +1,13 @@
 ---
 name: ai-check
-description: Generate reference AI-writing-rate self-check reports for Word/DOCX, Markdown, LaTeX (including multi-file theses) or TXT papers (Chinese or English academic writing), with a per-section breakdown, frequent writing patterns, repeated sentences and a Word copy with one comment per flagged passage; check a whole folder of papers with one summary table; and, after explicit user confirmation, apply AI-assisted revisions to a new file (Word tracked changes for DOCX, a .diff for text sources). Use when the user asks to check a paper's AI-writing rate (AI率/AIGC率), create an AI-rate PDF/HTML report, reduce AI-writing style (降AI率) based on that report, or compare a revision with the original.
+description: Generate reference AI-writing-rate self-check reports for Word/DOCX, Markdown, LaTeX (including multi-file theses), TXT or text-layer PDF papers (Chinese or English academic writing, journal papers and full theses), with a per-chapter breakdown, frequent writing patterns, repeated sentences and a Word copy with one comment per flagged passage; check a whole folder of papers with one summary table; re-check a revised version and show what changed; and, after explicit user confirmation, apply AI-assisted revisions to a new file (Word tracked changes for DOCX, a .diff for text sources). Use when the user asks to check a paper's AI-writing rate (AI率/AIGC率), create an AI-rate PDF/HTML report, reduce AI-writing style (降AI率) based on that report, or compare a revision with the original.
 license: MIT
-compatibility: Requires Python 3.10+ with python-docx>=1.2 and reportlab>=4. No LibreOffice, Word automation or network access needed.
+compatibility: Requires Python 3.10+ with python-docx>=1.2 and reportlab>=4; PDF input also needs pypdf (optional). No LibreOffice, Word automation or network access needed.
 ---
 
 # AI-check
 
-AI-check turns a DOCX, Markdown (.md), LaTeX (.tex) or TXT paper into a reference AI-writing-rate
+AI-check turns a DOCX, Markdown (.md), LaTeX (.tex), TXT or PDF paper into a reference AI-writing-rate
 report, then optionally helps revise suspicious passages after the user confirms. Treat it as a
 writing-quality self-check: the goal is specific, well-supported prose, not evading any detector.
 
@@ -30,18 +30,38 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
 ## Workflow
 
 0. If `python-docx` (>= 1.2) or `reportlab` is missing, run `python -m pip install -U "python-docx>=1.2" "reportlab>=4"`.
+   For a PDF also install `pypdf` (`python -m pip install pypdf`).
 1. Run `scripts/ai_check.py scan <file> --out <scan.json>` to extract chunks in document order.
-   `<file>` may be `.docx`, `.md`, `.tex` or `.txt` (ask the user to save `.doc` as `.docx`). Word
-   heading styles, Markdown `#` headings and LaTeX `\section{}` become section titles; code blocks,
-   tables, figures, display math, references and acknowledgements (致谢) are skipped. Add
-   `--include-tables` only if the user wants DOCX table text judged.
+   `<file>` may be `.docx`, `.md`, `.tex`, `.txt` or `.pdf` (ask the user to save `.doc` as `.docx`).
+   Word heading styles and outline levels, Markdown `#` levels, LaTeX `\chapter`/`\section`/
+   `\subsection`, and numbered headings (`第一章`, `一、`/`（一）`, `1.1`, `Chapter 3`) set each
+   chunk's `chapterTitle` and `sectionPath` (chapter › subsection), so chunks never mix chapters.
+   Each chunk also has `lang` (`zh`/`en`, an English abstract is its own chunk), `sectionRole`
+   (abstract, introduction, related-work, methods, results, discussion, conclusion, other) and
+   `textHash`. Code blocks, tables, figures, display math, references, the table of contents, fund/author
+   lines (基金项目、作者简介、分类号、DOI), keywords and the back matter (appendix, originality
+   declaration and authorization, publications during study, acknowledgements, symbol and figure lists)
+   are skipped; `skipped` lists each kind with paragraph and character counts and a sample. Tell the
+   user what was skipped when it is large or surprising.
+   Options: `--include-tables` (DOCX table text), `--include-appendix` (judge the appendix too),
+   `--only-section 第三章` / `--exclude-section 1.4` (repeatable; matches any part of the section path).
+   PDF: only PDFs with a text layer (exported from Word/LaTeX) work; scanned PDFs are refused (no OCR).
+   Running headers, footers and page numbers are removed and wrapped lines rejoined, but extraction is
+   never perfect: say the result is from a PDF (`extraction` in the scan), prefer the DOCX/LaTeX source
+   when the user has it, and remember a PDF can be checked but not revised.
    The scan also lists `internalRepetition`: near-identical sentences that appear twice in the paper.
    For LaTeX, pass the main file (the one with `\documentclass`): `\input`, `\include`, `\subfile`,
    `\import` and `\subimport` are followed in reading order and the scan lists `includedFiles`. Tell the
    user about any `missingIncludes` (usually a wrong path or a chapter not saved yet).
 2. Judge chunks in order. Use each chunk's `traceFeatures.riskSignals` and
-   `traceFeatures.mitigatingSignals` as evidence, but do not treat them as a score.
-3. Save a results JSON (one entry per judged chunk):
+   `traceFeatures.mitigatingSignals` as evidence, but do not treat them as a score;
+   `traceFeatures.contextNotes` explain formulaic but legitimate wording (see Detection Guidance).
+   Long paper (more than about 60 chunks): run `scripts/ai_check.py sheet <scan.json> --out-dir <packs>`.
+   It writes judging packs `judge-01.md`, `judge-02.md`, … (about 12,000 characters each, split at
+   chapter boundaries) and a `results-NN.json` skeleton beside each with `aigcValue: null`. Read one
+   pack, fill its skeleton, then go on to the next; the work can span several sessions.
+3. Save the results JSON. **Every chunk needs an entry, low values included** (a skipped chunk would
+   make the overall rate too low, so `report` refuses incomplete results):
 
    ```json
    {"results": [{"chunkId": "chunk-0001", "sensitivity": "medium", "aigcValue": 0.62,
@@ -50,14 +70,20 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
 
    `aigcValue` is 0–1, `verdict` is `ai` / `suspicious` / `human`, `sensitivity` is `low` / `medium` / `high`.
 4. Run `scripts/ai_check.py report <scan.json> <results.json> --out-dir <dir>` to generate an
-   HTML report and a polished selectable-text PDF (A4, summary cards, distribution chart, per-section
-   breakdown, frequent writing patterns, repeated sentences, repeated table headers, page numbers).
+   HTML report and a polished selectable-text PDF (A4, summary cards, distribution chart, per-chapter
+   breakdown with the top subsections, frequent writing patterns, repeated sentences, what was skipped,
+   repeated table headers, page numbers). Several results files or a folder are accepted
+   (`report scan.json packs/` or `report scan.json a.json b.json`; a later file wins for the same chunk).
+   If chunks are missing, `report` exits with code 2 and prints `coverage` with `missingChunkIds`:
+   judge those chunks and run it again. Only when the user explicitly wants a partial report, add
+   `--allow-partial`: the rate is then over the judged text only and the report says so in a banner.
    For a DOCX source it also writes `<name>.AI-check-comments.docx`: a copy where every flagged passage
    carries a Word comment (批注) with the reference value, reason and signals, text unchanged
    (`annotatedDocxPath`; `--no-annotate` skips it). To make only that copy later, run
    `scripts/ai_check.py annotate <scan.json> <results.json> --out <copy.docx>`.
-5. Show the report path and summary: overall rate, the 2-3 sections that contribute most
-   (`sectionBreakdown`), the most frequent patterns (`topSignals`) and any repeated sentences. For
+5. Show the report path and summary: overall rate, the 2-3 chapters that contribute most
+   (`sectionBreakdown`, with their `subsections`), the most frequent patterns (`topSignals`) and any
+   repeated sentences. For
    DOCX, point to the annotated copy so the user can read each comment in Word. Ask whether to revise
    the document.
 6. If the user confirms, prepare a replacements JSON from the report and source chunks:
@@ -88,12 +114,27 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
    citations, large deletions). Fix flagged items before calling the revision done. Say that this is
    a script self-check, not a detector score.
 
+## Re-check a Revised Version
+
+Use when the user revised the paper (by hand or with step 8) and wants to see what changed:
+
+1. `scripts/ai_check.py scan <new file> --out <scan2.json> --previous <scan1.json> --previous-results <results1.json>`.
+   Chunks whose text is unchanged (same `textHash`) keep the earlier judgment: they go to
+   `<scan2>.carried-results.json`, and `changedChunkIds` lists the chunks to judge again. A lightly
+   edited chunk shows the earlier value as `previousValue`; it is a hint, judge the new text afresh.
+2. Judge only the changed chunks (`sheet <scan2.json> --out-dir <packs> --only-changed` writes packs for
+   just those) and save them, e.g. `results2-new.json`.
+3. `scripts/ai_check.py report <scan2.json> <scan2>.carried-results.json results2-new.json --out-dir <dir> --previous <first report's summary JSON>`.
+   The report adds a comparison block: overall rate before and after, per-chapter changes, and how many
+   flagged passages were resolved, remain or are new. Say that this compares two runs of this
+   self-check, not two detector results.
+
 ## Batch Mode (a folder of papers)
 
 Use when the user wants several documents checked at once (a class's theses, chapters saved as
 separate Word files, several drafts):
 
-1. `scripts/ai_batch.py scan <folder> --out-dir <dir> [--recursive]` scans every `.docx/.md/.tex/.txt`
+1. `scripts/ai_batch.py scan <folder> --out-dir <dir> [--recursive]` scans every `.docx/.md/.tex/.txt/.pdf`
    file and writes `<dir>/<id>.scan.json` plus `<dir>/batch.json`. Word lock files (`~$…`), AI-check
    outputs and `.tex` chapter files included by a main file are skipped (listed under `skipped`).
 2. Judge each document's chunks exactly as above and save `<dir>/<id>.results.json` (the path is
@@ -102,6 +143,8 @@ separate Word files, several drafts):
 3. `scripts/ai_batch.py report <dir>` renders each judged document into `<dir>/<id>/` (HTML, PDF,
    annotated DOCX) and writes `batch-summary.html`, `batch-summary.csv` (opens in Excel) and
    `batch-summary.json`, sorted by reference AI rate. Show the summary path and the top rows.
+   A document whose results do not cover every chunk is reported over its judged text and marked
+   `partial` (部分判断) with its coverage; finish judging it when the user wants a full result.
 
 ## Detection Guidance
 
@@ -120,6 +163,14 @@ separate Word files, several drafts):
   method details are mitigating signals.
 - For `aigcValue >= 0.70`, include at least two risk signals and explain why mitigating signals do
   not fully offset them.
+- `contextNotes` mark wording that is formulaic because the genre requires it. They never change a
+  value by themselves, but do not count the matching pattern as evidence:
+  `论文结构说明` (a chapter roadmap such as "第一章…第二章…"), `步骤描述` (a procedure with
+  concrete parameters, so 首先/其次/最后 are steps, not connectors), `符号说明` (symbol definitions),
+  `引文占比高` (mostly quoted interview or source text), `本章小结` (a chapter summary that restates
+  the chapter). Judge what remains: generic value claims or buzzwords in such a paragraph still count.
+- Judge English chunks (`lang: en`, e.g. the English abstract) with the English signals; do not
+  compare them with the Chinese text.
 
 ## Revision Guidance
 

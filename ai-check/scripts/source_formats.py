@@ -19,6 +19,20 @@ from pathlib import Path
 
 HEADING_MARK = "\u0000H "
 TEXT_SUFFIXES = {".md", ".markdown", ".tex", ".txt"}
+HEADING_MARK_RE = re.compile(r"^\u0000H([1-9])?\s?")
+
+
+def heading_mark(level: int | None = None) -> str:
+    """Heading prefix; ``level`` is the source's own outline level (Markdown #, \\section, Word Heading N)."""
+    return HEADING_MARK if not level else f"\u0000H{min(9, max(1, int(level)))} "
+
+
+def parse_heading(line: str) -> tuple[int | None, str] | None:
+    """``(level, text)`` for a marked heading line (level None when the source gave none), else None."""
+    found = HEADING_MARK_RE.match(line or "")
+    if not found:
+        return None
+    return (int(found.group(1)) if found.group(1) else None), line[found.end():].strip()
 
 
 def _join_wrapped(lines: list[str]) -> str:
@@ -92,7 +106,7 @@ def read_markdown_text(path: Path) -> tuple[str, dict[str, str]]:
             if title:
                 if heading.group(1) == "#" and not metadata["title"] and not paragraphs:
                     metadata["title"] = title
-                paragraphs.append(HEADING_MARK + title)
+                paragraphs.append(heading_mark(len(heading.group(1))) + title)
             continue
         if not line.strip() or MD_RULE_RE.match(line):
             flush()
@@ -119,8 +133,9 @@ LATEX_SKIP_ENVS = (
     "tikzpicture", "comment", "thebibliography", "filecontents",
 )
 LATEX_HEADING_RE = re.compile(
-    r"^\s*\\(?:part|chapter|section|subsection|subsubsection|paragraph)\*?\s*(?:\[[^\]]*\])?\s*\{(.*)\}\s*(.*)$"
+    r"^\s*\\(part|chapter|section|subsection|subsubsection|paragraph)\*?\s*(?:\[[^\]]*\])?\s*\{(.*)\}\s*(.*)$"
 )
+LATEX_LEVELS = {"part": 1, "chapter": 1, "section": 2, "subsection": 3, "subsubsection": 4, "paragraph": 5}
 LATEX_COMMAND_ONLY_RE = re.compile(r"^\s*(?:\\[A-Za-z@]+\*?(?:\[[^\]]*\])*(?:\{[^{}]*\})*\s*)+$")
 LATEX_STOP_RE = re.compile(r"\\(?:bibliography|printbibliography|appendix)\b")
 
@@ -341,7 +356,7 @@ def read_latex_text(path: Path) -> tuple[str, dict[str, str]]:
             continue
         if re.search(r"\\begin\{abstract\}", line):
             flush()
-            paragraphs.append(HEADING_MARK + "Abstract")
+            paragraphs.append(heading_mark(1) + "Abstract")
             line = line.split("\\begin{abstract}", 1)[1]
         if re.search(r"\\end\{abstract\}", line):
             buffer.append(line.split("\\end{abstract}", 1)[0])
@@ -350,11 +365,11 @@ def read_latex_text(path: Path) -> tuple[str, dict[str, str]]:
         heading = LATEX_HEADING_RE.match(line)
         if heading:
             flush()
-            title = _plain_latex(heading.group(1))
+            title = _plain_latex(heading.group(2))
             if title:
-                paragraphs.append(HEADING_MARK + title)
-            if heading.group(2).strip():
-                buffer.append(heading.group(2))
+                paragraphs.append(heading_mark(LATEX_LEVELS[heading.group(1)]) + title)
+            if heading.group(3).strip():
+                buffer.append(heading.group(3))
             continue
         if re.match(r"^\s*\\item\b", line):
             flush()

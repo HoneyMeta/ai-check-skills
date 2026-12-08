@@ -248,7 +248,10 @@ def test_report_writes_annotated_docx_by_default(tmp_path):
     source = make_docx(tmp_path / "paper.docx")
     scan = ai_check.scan_docx(source)
     scan_path = write(tmp_path / "scan.json", json.dumps(scan, ensure_ascii=False))
-    payload = [{"chunkId": c["chunkId"], "aigcValue": 0.66, "verdict": "suspicious", "reason": "套话", "signals": []} for c in scan["chunks"] if "综上所述" in c["text"]]
+    payload = [
+        {"chunkId": c["chunkId"], "aigcValue": 0.66 if "综上所述" in c["text"] else 0.1, "verdict": "suspicious" if "综上所述" in c["text"] else "human", "reason": "套话", "signals": []}
+        for c in scan["chunks"]
+    ]
     results_path = write(tmp_path / "results.json", json.dumps({"results": payload}, ensure_ascii=False))
     output = ai_check.generate_report(scan_path, results_path, tmp_path / "report")
     assert output["annotatedDocxPath"].endswith("paper.AI-check-comments.docx") and output["annotatedComments"] == 1
@@ -317,6 +320,28 @@ def test_batch_report_builds_summary_table(tmp_path):
         table = list(csv.reader(handle))
     assert table[0][0] == "文件 / file" and table[1][0] == "张三.docx" and table[1][2].endswith("%")
     assert len(table) == 5
+
+
+def test_batch_skips_exported_pdf_and_marks_partial_documents(tmp_path):
+    folder = tmp_path / "papers"
+    write(folder / "a.md", f"# 引言\n\n{INTRO}\n\n# 结论\n\n综上所述，本文方法具有重要意义，为后续研究提供了新的思路，也为相关领域带来了启发。\n")
+    (folder / "a.pdf").write_bytes(b"%PDF-1.4 exported copy of a.md")
+    out = tmp_path / "out"
+    manifest = ai_batch.batch_scan(folder, out)
+    assert [entry["file"] for entry in manifest["documents"]] == ["a.md"]
+    assert {item["path"]: item["reason"] for item in manifest["skipped"]}["a.pdf"].startswith("PDF of a source file")
+
+    entry = manifest["documents"][0]
+    scan = json.loads(Path(entry["scanPath"]).read_text(encoding="utf-8"))
+    assert len(scan["chunks"]) >= 2
+    first = scan["chunks"][0]["chunkId"]
+    write(Path(entry["resultsPath"]), json.dumps({"results": [{"chunkId": first, "aigcValue": 0.5, "verdict": "suspicious", "reason": "测试", "signals": []}]}))
+    summary = ai_batch.batch_report(out)
+    row = summary["rows"][0]
+    assert row["status"] == "partial"
+    assert 0 < row["coverage"] < 1
+    page = Path(summary["summaryHtml"]).read_text(encoding="utf-8")
+    assert "部分判断" in page
 
 
 def test_batch_cli_round_trip(tmp_path):

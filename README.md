@@ -4,7 +4,7 @@
 
 <h3>论文 AI 率自查报告 · 降 AI 写作痕迹 · 前后重复表述清理</h3>
 
-<p>给 Claude Code、Codex、OpenCode 等 AI 助手用的开源 Skill：读 Word / LaTeX / Markdown 论文，<br/>
+<p>给 Claude Code、Codex、OpenCode 等 AI 助手用的开源 Skill：读 Word / LaTeX / Markdown / PDF 论文，<br/>
 逐段给出<b>看得见依据</b>的 AI 写作风险，生成 PDF / HTML 报告，你确认后才改写到新文件。</p>
 
 [![Stars](https://img.shields.io/github/stars/HoneyMeta/ai-check-skills?style=flat-square&logo=github&color=yellow)](https://github.com/HoneyMeta/ai-check-skills/stargazers)
@@ -21,11 +21,12 @@
 </div>
 
 > [!TIP]
-> **v0.4 新增**：多文件 LaTeX 论文（只给 `main.tex`）、批注版 Word（每个疑似片段一条批注，正文不改）、
-> 整个文件夹批量自查并出汇总表。[看详情 →](#-最近更新)
+> **v0.5 新增**：改完再查只判断改过的段落，报告给出前后对比；学位论文/期刊论文结构识别（章 › 节、
+> 附录/声明/致谢/基金作者信息自动排除）；长论文分包判断，漏判的段落不再悄悄拉低 AI 率；
+> 支持有文字层的 PDF。[看详情 →](#-最近更新)
 
 AI-check Skills 是一个面向 Codex、Claude Code、OpenCode 等 AI 编程助手的开源 Skill，用于
-Word/DOCX、Markdown、LaTeX 论文的 AI 率自查报告、降低 AI 写作痕迹、前后重复表述清理与确认后改写。
+Word/DOCX、Markdown、LaTeX、PDF 论文的 AI 率自查报告、降低 AI 写作痕迹、前后重复表述清理与确认后改写。
 它是写作质量自查工具：帮你找到模板化、空泛、缺数据的句子并改具体，不承诺"通过"任何检测平台。
 
 > 该功能是 [EasyIdea 科研工作台](https://honeymeta.com/easyidea) 的一小部分。如果你需要完整
@@ -66,7 +67,7 @@ Word/DOCX、Markdown、LaTeX 论文的 AI 率自查报告、降低 AI 写作痕�
 python -m pip install -U "python-docx>=1.2" "reportlab>=4"
 ```
 
-批注版 Word 需要 python-docx 1.2 及以上。
+批注版 Word 需要 python-docx 1.2 及以上。检测 PDF 还需要 `python -m pip install pypdf`（可选）。
 
 ## 🚀 快速开始
 
@@ -81,6 +82,7 @@ python -m pip install -U "python-docx>=1.2" "reportlab>=4"
 ```text
 使用 ai-check-skills 帮我为 F:\papers\main.docx 生成 AI率检测报告
 使用 ai-check-skills 帮我检查 F:\papers\thesis\main.tex 的 AI 写作痕迹
+使用 ai-check-skills 帮我检查 F:\papers\投稿版.pdf 的 AI 写作痕迹
 ```
 
 AI 助手会读取文档，生成可解释的片段信号，并输出：
@@ -95,9 +97,15 @@ AI 助手会读取文档，生成可解释的片段信号，并输出：
 
 ## ✨ 功能亮点
 
-- 支持 `.docx`、`.md`、`.tex`、`.txt`：按文档顺序读取摘要、正文、结论（DOCX 含内容控件里的段落，
-  表格默认跳过；Markdown 跳过代码块和表格；LaTeX 跳过注释、图表环境、公式环境和参考文献）。
-- 识别 Word 标题样式、Markdown `#` 标题、LaTeX `\section{}`，不带编号的标题也能分章节；致谢不计入检测。
+- 支持 `.docx`、`.md`、`.tex`、`.txt`、`.pdf`：按文档顺序读取摘要、正文、结论（DOCX 含内容控件里的段落，
+  表格默认跳过；Markdown 跳过代码块和表格；LaTeX 跳过注释、图表环境、公式环境和参考文献；
+  PDF 只支持有文字层的，会去掉页眉页脚和页码、接回断行，扫描件不做 OCR）。
+- 认得学位论文和期刊论文的结构：Word 标题样式和大纲级别、Markdown `#` 层级、LaTeX `\chapter`/`\section`、
+  `第一章`/`一、`/`（一）`/`1.1`/`Chapter 3` 编号标题都能分出“章 › 节”；附录、原创性声明与授权书、
+  在学期间成果、致谢、符号表、基金项目/作者简介/分类号等不计入检测，报告里写明跳过了什么、多少字。
+  可用 `--only-section` / `--exclude-section` 只查或不查某几章，`--include-appendix` 把附录也算进去。
+- 英文摘要单独成段、按英文信号判断；论文结构说明、实验步骤、符号说明、大段引文、本章小结
+  这类“格式要求就该这么写”的段落会带上上下文提示，不会因为套路化被误判。
 - 支持中文与英文论文。
 - 自动切分长文本，生成适合 AI 助手逐段判断的 chunk。
 - 提取可解释的 AI 写作风险信号，例如模板化表达、连接词密集、泛化套话、句式节奏过于均匀，
@@ -109,7 +117,7 @@ AI 助手会读取文档，生成可解释的片段信号，并输出：
 - 同时记录缓和信号，例如引用编号、实验指标、模型/方法名、领域方法细节和定量结果支撑。
 - 由当前 AI 助手在可见对话中判断 `aigcValue`、verdict、reason 和 signals，脚本本身不黑箱打分。
 - 生成美观、可选择文本的 AI 率检测 PDF/HTML 报告，包含：
-  - **章节分布**：每个章节的字数、疑似字数和章节 AI 率，按对全文的贡献排序，先改哪章一目了然；
+  - **章节分布**：每章的字数、疑似字数和 AI 率，按对全文的贡献排序，章下列出贡献最大的小节，先改哪章一目了然；
   - **高频写作模式**：全文最常出现的风险信号及示例片段，便于一次性改掉写作习惯；
   - **前后重复表述**：同一篇论文里几乎相同的句子（如摘要原样搬进结论、各章小结重复绪论）。
     这只是同文自比，不是知网/维普查重结果。
@@ -119,6 +127,10 @@ AI 助手会读取文档，生成可解释的片段信号，并输出：
 - DOCX 报告附带**批注版 Word**：每个疑似片段一条批注，写明参考值、原因和信号，正文不变。
 - 多文件 LaTeX 论文（`\input` / `\include` / `\subfile` / `\import`）整体检测、跨文件改写。
 - 批量模式：一个文件夹的论文一次检测，输出汇总表（HTML / Excel 可读的 CSV / JSON）。
+- 长论文分包判断（`sheet`）：按章切成若干判断包，每包配一个待填的结果文件，可以分几次对话做完；
+  `report` 要求每一段都有判断，漏判会直接提示缺哪几段，而不是悄悄把 AI 率算低。
+- 改完再查：新版本和上次的扫描比对，没改的段落沿用上次判断，只判断改过的；报告给出前后 AI 率、
+  各章变化和“已消除 / 仍在 / 新出现”的片段数。
 - Markdown/LaTeX/TXT 改写写入新文件，同时生成 `.diff` 供审阅；LaTeX 的 `\cite{}`、`\ref{}`、`$x$`，
   Markdown 的链接、脚注、行内代码必须原样保留。
 - 改写校验：丢失引用编号（如 `[4]`）、数字（如 `2.1`）或上述标记的替换会被拒绝。
@@ -151,10 +163,32 @@ AI-check Skills 不依赖 LibreOffice、`soffice`、Microsoft Word 自动化、D
 - `把批注版 Word 发给我，我在 Word 里对着批注改。`
 - `把改写后的 main.revised.docx 和原文对比一下，看看改写有没有引入新的套话或丢引用。`
 - `报告里的前后重复表述，帮我看看哪一处该保留、哪一处该改写。`
+- `我按报告改完了，帮我再查一遍 F:\papers\main.v2.docx，只看改过的地方，和上次比一比。`
+- `这篇博士论文很长，分几次判断也行，但每一段都要判断到。`
+- `只检测第三章和第四章。`
 
 ## 🆕 最近更新
 
-**v0.4**
+**v0.5**
+
+- **改完再查**：`scan 新版本 --previous 上次的scan.json --previous-results 上次的results.json`，没改过的段落
+  直接沿用上次判断，只需判断改过的段落；`report … --previous 上次的summary.json` 在报告里加一块
+  “与上次自查对比”：AI 率前后变化、各章变化、已消除 / 仍在 / 新出现的疑似片段数。
+- **学位论文 / 期刊论文结构**：识别章 › 节层级（Word 大纲级别、Markdown `#` 层级、LaTeX `\chapter`、
+  `第一章`/`一、`/`（一）`/`1.1` 编号）；附录、原创性声明与授权书、在学期间成果、致谢、符号表、
+  基金项目和作者简介等自动排除，报告里列出跳过了什么。章节分布改为按章统计，章下列出贡献最大的小节。
+  支持 `--only-section`、`--exclude-section`、`--include-appendix`。
+- **漏判不再拉低 AI 率**：`report` 要求每段都有判断结果，缺了会列出缺哪几段并退出；确实只想看一部分时
+  加 `--allow-partial`，报告顶部写明只判断了多少正文。长论文用 `sheet` 生成分章判断包，结果可以分多个文件
+  或一个文件夹交给 `report`。批量模式里没判断完的论文标为“部分判断”。
+- **上下文提示**：论文结构说明、带参数的实验步骤、符号说明、大段引文、本章小结会被标出来，
+  判断时不把这些格式性写法当成 AI 痕迹。英文摘要单独成段。
+- **PDF 输入**（只出报告）：用 pypdf 读文字层，去掉页眉页脚页码、接回断行；扫描件会被拒绝。
+  PDF 不能直接改写，改写仍需要 Word / LaTeX 原文件。
+
+<details>
+<summary><b>v0.4</b></summary>
+
 
 - **多文件 LaTeX 论文**：只给主文件 `main.tex`，自动跟进 `\input`、`\include`、`\subfile`、`\import`，
   按阅读顺序把各章一起检测；找不到的章节文件会列出来。改写时用 `--out-dir`：在各章文件里定位原句，
@@ -166,6 +200,8 @@ AI-check Skills 不依赖 LibreOffice、`soffice`、Microsoft Word 自动化、D
   （`batch-summary.html` / `.csv` / `.json`，按 AI 率排序，CSV 可直接用 Excel 打开）。适合导师一次看一批、
   或者每章单独一个 Word 文件的情况。
 
+</details>
+
 完整记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 📁 目录结构
@@ -175,11 +211,12 @@ ai-check/
   SKILL.md
   agents/openai.yaml
   scripts/
-    ai_check.py          # scan / report / annotate / compare / features
+    ai_check.py          # scan / sheet / report / annotate / compare / features
     ai_rewrite_docx.py   # dry-run / apply（DOCX、Markdown、LaTeX、TXT；LaTeX 多文件用 --out-dir）
     ai_batch.py          # scan / report：整个文件夹批量检测 + 汇总表
     docx_annotate.py     # 批注版 Word
     source_formats.py    # Markdown / LaTeX（含 \input/\include）/ TXT 读取
+    pdf_source.py        # PDF 文字层读取（pypdf，可选）
   references/
     ai_rate_signals.md
     report_format.md
@@ -187,9 +224,8 @@ docs/
   assets/
     ai-check-report-preview.png
 tests/
-  test_ai_check.py
-  test_formats_and_signals.py
-  test_projects_and_annotations.py
+  fixtures/              # 学位论文 / 期刊论文结构样例
+  test_*.py
 ```
 
 ## ⚠️ 注意事项

@@ -704,6 +704,8 @@ def apply_replacements(
     track_changes: bool = False,
     out_dir: Path | None = None,
 ) -> dict[str, Any]:
+    if source_docx.suffix.lower() == ".pdf":
+        raise ValueError("a PDF can be checked but not revised: rewrites need the DOCX/Markdown/LaTeX/TXT source")
     preview = dry_run(source_docx, replacements_path)
     if dry_run_only:
         return preview

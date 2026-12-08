@@ -27,11 +27,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from ai_check import OFFICIAL_SITE, SUPPORTED_SUFFIXES, generate_report, load_json, percent, scan_docx, write_json  # noqa: E402
+from ai_check import OFFICIAL_SITE, SUPPORTED_SUFFIXES, IncompleteResults, generate_report, load_json, percent, scan_docx, write_json  # noqa: E402
 from source_formats import _read_tex, _strip_latex_comments, latex_include_targets, latex_project_files  # noqa: E402
 
 MANIFEST_NAME = "batch.json"
-OUTPUT_MARKERS = (".AI-check-comments.", ".revised.", ".ai-check.")
+OUTPUT_MARKERS = (".AI-check-comments.", ".revised.", ".ai-check.", "AI-check-EasyIdea-")
 
 
 def doc_id(rel: Path) -> str:
@@ -81,10 +81,13 @@ def collect_documents(folder: Path, out_dir: Path, recursive: bool = False) -> t
         else:
             kept.append(path)
     chapters = included_tex_files(kept)
+    sources = {(path.parent, path.stem.lower()) for path in kept if path.suffix.lower() != ".pdf"}
     documents = []
     for path in kept:
         if path in chapters:
             skipped.append({"path": path.relative_to(folder).as_posix(), "reason": "included by another .tex file (scanned as part of it)"})
+        elif path.suffix.lower() == ".pdf" and (path.parent, path.stem.lower()) in sources:
+            skipped.append({"path": path.relative_to(folder).as_posix(), "reason": "PDF of a source file with the same name (the source is scanned)"})
         else:
             documents.append(path)
     return documents, skipped
@@ -150,14 +153,25 @@ def batch_report(target: Path, annotate: bool = True) -> dict[str, Any]:
         elif not results_path.is_file():
             row.update(status="pending", note="no results JSON yet")
         else:
+            partial = False
             try:
-                summary = generate_report(Path(entry["scanPath"]), results_path, out_dir / entry["id"], annotate=annotate)
+                try:
+                    summary = generate_report(Path(entry["scanPath"]), results_path, out_dir / entry["id"], annotate=annotate)
+                except IncompleteResults:
+                    # report what was judged, but mark the row: its rate covers only part of the paper
+                    partial = True
+                    summary = generate_report(Path(entry["scanPath"]), results_path, out_dir / entry["id"], annotate=annotate, allow_partial=True)
             except Exception as exc:
                 row.update(status="error", note=str(exc))
             else:
                 sections = summary.get("sectionBreakdown") or []
+                cover = summary.get("coverage") or {}
                 row.update(
-                    status="done",
+                    coverage=cover.get("ratio", 1.0),
+                    note=f"{cover.get('judged')}/{cover.get('chunks')} chunks judged" if partial else "",
+                )
+                row.update(
+                    status="partial" if partial else "done",
                     aiRate=summary["aiRate"],
                     suspiciousAiRate=summary["suspiciousAiRate"],
                     suspiciousChars=summary["suspiciousChars"],
@@ -184,6 +198,7 @@ def batch_report(target: Path, annotate: bool = True) -> dict[str, Any]:
         "documents": len(rows),
         "reported": len(done),
         "pending": sum(1 for r in rows if r["status"] == "pending"),
+        "partial": sum(1 for r in rows if r["status"] == "partial"),
         "errors": sum(1 for r in rows if r["status"] == "error"),
         "overallAiRate": round(overall, 4),
         "rows": rows,
@@ -205,6 +220,7 @@ CSV_COLUMNS = [
     ("aiRate", "AI率（参考）/ AI rate"),
     ("suspiciousAiRate", "疑似比例 / suspicious share"),
     ("totalChars", "总字数 / chars"),
+    ("coverage", "已判断比例 / judged share"),
     ("fragments", "疑似片段 / fragments"),
     ("topSection", "最需修改章节 / top section"),
     ("topSignals", "高频写作模式 / top patterns"),
@@ -231,7 +247,7 @@ def write_batch_csv(path: Path, rows: list[dict[str, Any]]) -> None:
             writer.writerow(values)
 
 
-STATUS_TEXT = {"done": "已出报告", "pending": "待判断", "error": "出错"}
+STATUS_TEXT = {"done": "已出报告", "partial": "部分判断", "pending": "待判断", "error": "出错"}
 
 
 def render_batch_html(summary: dict[str, Any], out_dir: Path) -> str:
@@ -253,7 +269,7 @@ def render_batch_html(summary: dict[str, Any], out_dir: Path) -> str:
             "<tr>"
             f"<td class=\"file\">{html.escape(row['file'])}</td>"
             f"<td>{STATUS_TEXT.get(row['status'], row['status'])}</td>"
-            f"<td class=\"num {level if row['status'] == 'done' else ''}\">{percent(rate) if row['status'] == 'done' else '-'}</td>"
+            f"<td class=\"num {level if row['status'] == 'done' else ''}\">{percent(rate) if row['status'] in ('done', 'partial') else '-'}</td>"
             f"<td class=\"num\">{row.get('totalChars') or '-'}</td>"
             f"<td class=\"num\">{row.get('fragments', '-')}</td>"
             f"<td>{html.escape(row.get('topSection') or '-')}</td>"
@@ -349,7 +365,7 @@ def command_report(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="AI-check batch mode: scan a folder of papers, then report them with one summary table")
     sub = parser.add_subparsers(dest="command", required=True)
-    scan = sub.add_parser("scan", help="scan every .docx/.md/.tex/.txt paper in a folder")
+    scan = sub.add_parser("scan", help="scan every .docx/.md/.tex/.txt/.pdf paper in a folder")
     scan.add_argument("folder")
     scan.add_argument("--out-dir", required=True, help="where scans, results, reports and the summary go")
     scan.add_argument("--recursive", action="store_true", help="also scan sub-folders")
