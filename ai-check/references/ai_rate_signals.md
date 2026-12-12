@@ -29,6 +29,15 @@ assistant, not an automatic probability.
   them) start with the same word, e.g. `本文…本文…本文…`.
 - Unquantified effect claims (效果表述缺少数据): `显著提升`, `有效降低`, `大幅改善` in a sentence
   that contains no number.
+- Rhetorical question answered at once (设问自答): `为什么…？这是因为…`, `…？答案是：…`. A list of
+  research questions (`本文拟回答以下问题：…？…？`) does not count.
+- Colon reveal (冒号揭示句): `关键在于：`, `核心是：`, `问题在于：`.
+- Inflated sentence tail (意义拔高尾句): `，充分彰显了…的重要性`, `，体现了…的价值`.
+- Deep-logic buzzwords (泛化套话:深层逻辑流行语): `底层逻辑`, `深层逻辑`, `核心要义`, `归根结底`,
+  `究其本质`, `本质上，`.
+- No specifics (缺少具体信息): a methods, results or discussion passage of 200+ characters with no
+  digit, citation, method/model name, formula or quotation. Procedures with parameters and symbol lists
+  are exempt (see Context Notes).
 
 ## English Risk Signals
 
@@ -46,8 +55,26 @@ assistant, not an automatic probability.
   `interplay`, `a myriad of`, `plethora`, `bolster`, `elucidate`, `unveil`, `harness`.
 - Unquantified effect claims: `significantly improves`, `substantially reduces` with no number in the
   sentence.
+- Rhetorical Q&A: `…? The answer is …`, `…? Simply put, …`.
+- Colon reveal: `The key insight is simple:`, `The real lesson here is:`.
+- Participial significance tail: `, highlighting the need for …`, `, underscoring how …`,
+  `, showcasing its …` (`, suggesting that …` reporting a result does not count).
+- Negated escalation: `does not merely memorize; it generalizes` (`not just X, but also Y` does not
+  count).
+- Evaluative sentence openers: two or more sentences in one passage starting with `Crucially,`,
+  `Importantly,`, `Notably,`, `Ultimately,`, `Fundamentally,`.
 
 Each English signal is weak evidence on its own; many of these words are legitimate in technical prose.
+
+## Few Signals Is Not Evidence of Human Writing
+
+Models released in 2026 rarely produce the classic tells (首先/其次/最后, `delve`, `tapestry`). A passage
+with no risk signal can still be generic: fluent, balanced, and true of any study. Ask what in the
+passage could only come from this paper (its data, site, sample, parameters, choices, failures). When
+nothing does, a medium value is reasonable even without signals; say so in the reason.
+
+Abbreviations such as `Fig.`, `Eq.`, `et al.`, `e.g.`, `i.e.`, `No.`, `vs.` no longer end a sentence, so
+English sentence counts and rhythm are measured on real sentences.
 
 ## Mitigating Signals
 
@@ -85,6 +112,20 @@ increase AI-writing style.
 
 
 ## Document-level Checks
+
+- Generation residue (生成痕迹残留): chatbot reply phrases (`以下是为您润色后的`, `希望以上内容对您有所帮助`,
+  `Here is the revised version`, `As an AI language model`), citation markers pasted from an assistant
+  (`oaicite`, `contentReference[…]`, `turn0search3`, `【4†source】`, `utm_source=chatgpt.com`), unfilled
+  placeholders (`【此处插入…】`, `（此处需补充…）`, `[insert citation]`, `[citation needed]`) and, in Word or
+  PDF sources only, Markdown left in the text (two `**bold**` spans in a paragraph, a line starting `## `).
+  Matches inside quotation marks are ignored. These are listed in the report and never change the rate.
+- Target and revision order (`report --target`, `--chapter-target`): gap between the reference rate and
+  the target, chapters above the chapter target, and the chunks to revise first (largest flagged
+  characters × value first) with the estimated rate after each. An estimate on this tool's values only.
+- Judgment warnings (`judgmentWarnings`): checks on the assistant's own values: `high_value_few_signals`
+  (≥ 0.70 with no reason or fewer than two signals), `high_value_strong_evidence` (≥ 0.70, three or more
+  mitigating signals and no risk signal), `flat_values` (80% or more of 10+ chunks share one value) and
+  `verdict_value_mismatch` (`human` at ≥ 0.45 or `ai` below 0.45).
 
 - Internal repetition (前后重复表述): near-identical sentences of similar length that appear twice in
   the same paper (shingle containment >= 0.8). Common causes are the abstract copied into the

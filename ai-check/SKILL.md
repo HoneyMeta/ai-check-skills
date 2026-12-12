@@ -1,6 +1,6 @@
 ---
 name: ai-check
-description: Generate reference AI-writing-rate self-check reports for Word/DOCX, Markdown, LaTeX (including multi-file theses), TXT or text-layer PDF papers (Chinese or English academic writing, journal papers and full theses), with a per-chapter breakdown, frequent writing patterns, repeated sentences and a Word copy with one comment per flagged passage; check a whole folder of papers with one summary table; re-check a revised version and show what changed; and, after explicit user confirmation, apply AI-assisted revisions to a new file (Word tracked changes for DOCX, a .diff for text sources). Use when the user asks to check a paper's AI-writing rate (AI率/AIGC率), create an AI-rate PDF/HTML report, reduce AI-writing style (降AI率) based on that report, or compare a revision with the original.
+description: Generate reference AI-writing-rate self-check reports for Word/DOCX, Markdown, LaTeX (including multi-file theses), TXT or text-layer PDF papers (Chinese or English academic writing, journal papers and full theses), with a per-chapter breakdown, frequent writing patterns, repeated sentences, leftover chatbot text (reply phrases, citation markers, placeholders), an optional target rate with a revision order, and a Word copy with one comment per flagged passage; check a whole folder of papers with one summary table; re-check a revised version and show what changed; and, after explicit user confirmation, apply AI-assisted revisions to a new file (Word tracked changes for DOCX, a .diff for text sources). Use when the user asks to check a paper's AI-writing rate (AI率/AIGC率), create an AI-rate PDF/HTML report, reduce AI-writing style (降AI率) based on that report, or compare a revision with the original.
 license: MIT
 compatibility: Requires Python 3.10+ with python-docx>=1.2 and reportlab>=4; PDF input also needs pypdf (optional). No LibreOffice, Word automation or network access needed.
 ---
@@ -69,6 +69,8 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
    ```
 
    `aigcValue` is 0–1, `verdict` is `ai` / `suspicious` / `human`, `sensitivity` is `low` / `medium` / `high`.
+   Add a top-level `"judge": "<your model name>"` next to `results`: the report shows it, and a later
+   `report --previous` notes when the two runs were judged by different models.
 4. Run `scripts/ai_check.py report <scan.json> <results.json> --out-dir <dir>` to generate an
    HTML report and a polished selectable-text PDF (A4, summary cards, distribution chart, per-chapter
    breakdown with the top subsections, frequent writing patterns, repeated sentences, what was skipped,
@@ -81,7 +83,19 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
    carries a Word comment (批注) with the reference value, reason and signals, text unchanged
    (`annotatedDocxPath`; `--no-annotate` skips it). To make only that copy later, run
    `scripts/ai_check.py annotate <scan.json> <results.json> --out <copy.docx>`.
-5. Show the report path and summary: overall rate, the 2-3 chapters that contribute most
+   When the user names a target (e.g. "学校要求 20% 以下"), add `--target 0.2` (and `--chapter-target 0.3`
+   for a per-chapter limit): the report adds `达标差距与优先修改清单` and the summary has `target`
+   (gap, chapters over the limit) and `revisionPlan` (chunks to revise first, by flagged characters ×
+   value, with the estimated rate after each). It is an estimate on this tool's values only.
+   Read `judgmentWarnings` in the output (also printed to stderr): a high value without reasons or with
+   strong evidence and no risk signal, verdicts that contradict values, or nearly identical values for
+   every chunk. Re-judge those chunks and run `report` again before showing the report.
+5. If `generationResidue` is not empty, show it first: chatbot reply phrases (以下是为您润色后的…,
+   "Here is the revised version"), citation markers pasted from an assistant (`oaicite`,
+   `contentReference`, `turn0search3`, `【4†source】`, `utm_source=chatgpt.com`), unfilled placeholders
+   (【此处插入…】, `[insert citation]`) and leftover Markdown (`**…**`, `## `) in Word/PDF. They must be
+   removed before submission whatever the rate is; they are not counted in the rate.
+   Then show the report path and summary: overall rate, the 2-3 chapters that contribute most
    (`sectionBreakdown`, with their `subsections`), the most frequent patterns (`topSignals`) and any
    repeated sentences. For
    DOCX, point to the annotated copy so the user can read each comment in Word. Ask whether to revise
@@ -145,6 +159,7 @@ separate Word files, several drafts):
    `batch-summary.json`, sorted by reference AI rate. Show the summary path and the top rows.
    A document whose results do not cover every chunk is reported over its judged text and marked
    `partial` (部分判断) with its coverage; finish judging it when the user wants a full result.
+   `--target 0.2` (and `--chapter-target`) adds a 达标 column and each paper's revision order.
 
 ## Detection Guidance
 
@@ -157,7 +172,15 @@ separate Word files, several drafts):
   "pivotal", "underscore", "delve"), stacked dashes, "不是…而是…" / "not just X, it's Y" reframing,
   "扮演…角色", "为…提供了新的思路" closers, the same sentence opener again and again (句首重复),
   strong effect claims with no number (效果表述缺少数据), missing boundaries, or weak source-specific
-  evidence.
+  evidence. Newer model habits also count: a question answered at once (设问自答: "为什么…？这是因为…"),
+  colon reveals (冒号揭示句: "关键在于：", "The key insight is simple:"), sentence tails that inflate
+  significance (意义拔高尾句: "，充分彰显了…的重要性", ", highlighting the need for…"), "does not merely
+  X; it Y" (否定递进句), two or more sentences opening with Crucially/Importantly/Notably (句首评价副词),
+  底层逻辑/归根结底/究其本质 buzzwords, and a long methods/results/discussion passage with no number,
+  citation, method name or formula (缺少具体信息).
+- Current models avoid the classic tells (首先/其次/最后, "delve"). A passage with few signals is not
+  therefore human: judge whether it says anything specific to this study (data, setting, choices,
+  numbers). Generic but fluent prose with no source-specific detail can still deserve a medium value.
 - Do not score high only because the writing is academic, technical, citation-heavy, or structurally
   orderly. Citations, model names, metrics, statistics, experiments, data, limitations, and concrete
   method details are mitigating signals.

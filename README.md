@@ -21,9 +21,10 @@
 </div>
 
 > [!TIP]
-> **v0.5 新增**：改完再查只判断改过的段落，报告给出前后对比；学位论文/期刊论文结构识别（章 › 节、
-> 附录/声明/致谢/基金作者信息自动排除）；长论文分包判断，漏判的段落不再悄悄拉低 AI 率；
-> 支持有文字层的 PDF。[看详情 →](#-最近更新)
+> **v0.6 新增**：揪出 AI 对话残留（“以下是为您润色后的…”、`oaicite` 引用标记、【此处插入…】占位符、
+> Word 里的 `**` 和 `##`）；设定目标 AI 率（如 `--target 20`），报告直接给出“先改哪几段、改完大约降到多少”；
+> 补上 2026 年新模型的写法信号（设问自答、冒号揭示、“彰显了…的重要性”尾句等）；检查助手自己的判断是否前后矛盾。
+> [看详情 →](#-最近更新)
 
 AI-check Skills 是一个面向 Codex、Claude Code、OpenCode 等 AI 编程助手的开源 Skill，用于
 Word/DOCX、Markdown、LaTeX、PDF 论文的 AI 率自查报告、降低 AI 写作痕迹、前后重复表述清理与确认后改写。
@@ -166,10 +167,32 @@ AI-check Skills 不依赖 LibreOffice、`soffice`、Microsoft Word 自动化、D
 - `我按报告改完了，帮我再查一遍 F:\papers\main.v2.docx，只看改过的地方，和上次比一比。`
 - `这篇博士论文很长，分几次判断也行，但每一段都要判断到。`
 - `只检测第三章和第四章。`
+- `学校要求 AI 率 20% 以下，帮我看看差多少、先改哪几段。`
 
 ## 🆕 最近更新
 
-**v0.5**
+**v0.6**
+
+- **生成痕迹残留**：报告最前面单列“生成痕迹残留（提交前请处理）”：对话回复语（“以下是为您润色后的…”
+  “希望以上内容对您有所帮助”“Here is the revised version”）、从 AI 助手复制过来的引用标记（`oaicite`、
+  `contentReference[…]`、`turn0search3`、`【4†source】`、`utm_source=chatgpt.com`）、没填的占位符
+  （【此处插入…】、（此处需补充…）、`[insert citation]`），以及 Word/PDF 里残留的 Markdown 符号。
+  引号里的引用不算，“XX大学”这类匿名写法也不算。这些不计入 AI 率，但无论 AI 率高低，提交前都该删掉。
+- **目标 AI 率与修改顺序**：`report … --target 20`（可加 `--chapter-target 30`）在报告里加“达标差距与优先修改清单”：
+  离目标还差多少、哪几章超标、按贡献从大到小先改哪几段，以及每改一段后全文大约降到多少。
+  批量模式 `ai_batch.py report <目录> --target 20` 在汇总表里加“达标”列。这只是按本工具参考值的估算。
+- **新模型写法信号**：设问自答（“为什么…？这是因为…”）、冒号揭示句（“关键在于：”“The key insight is simple:”）、
+  意义拔高尾句（“，充分彰显了…的重要性”“, highlighting the need for…”）、否定递进句（“does not merely X; it Y”）、
+  句首评价副词（Crucially / Importantly…）、“底层逻辑 / 归根结底 / 究其本质”，以及方法/结果/讨论里
+  200 字以上却没有任何数字、引用、方法名或公式的段落（缺少具体信息）。每段最多列 12 个信号（原来 8 个）。
+  英文句子不再在 `Fig.`、`et al.`、`e.g.`、`No.` 处被切断。
+- **判断自检**：`report` 会检查助手给出的判断：高分却没写理由或信号太少、证据很充分却给了高分、
+  verdict 和数值对不上、几乎每段都给同一个值，提示助手先复核再出报告。结果文件可写 `"judge": "模型名"`，
+  报告里注明由哪个模型判断；两次自查换了模型时，对比块会提示数值变化可能来自判断者不同。
+
+<details>
+<summary><b>v0.5</b></summary>
+
 
 - **改完再查**：`scan 新版本 --previous 上次的scan.json --previous-results 上次的results.json`，没改过的段落
   直接沿用上次判断，只需判断改过的段落；`report … --previous 上次的summary.json` 在报告里加一块
@@ -185,6 +208,8 @@ AI-check Skills 不依赖 LibreOffice、`soffice`、Microsoft Word 自动化、D
   判断时不把这些格式性写法当成 AI 痕迹。英文摘要单独成段。
 - **PDF 输入**（只出报告）：用 pypdf 读文字层，去掉页眉页脚页码、接回断行；扫描件会被拒绝。
   PDF 不能直接改写，改写仍需要 Word / LaTeX 原文件。
+
+</details>
 
 <details>
 <summary><b>v0.4</b></summary>

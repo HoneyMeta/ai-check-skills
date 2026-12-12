@@ -27,7 +27,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from ai_check import OFFICIAL_SITE, SUPPORTED_SUFFIXES, IncompleteResults, generate_report, load_json, percent, scan_docx, write_json  # noqa: E402
+from ai_check import OFFICIAL_SITE, SUPPORTED_SUFFIXES, IncompleteResults, generate_report, load_json, parse_rate, percent, scan_docx, write_json  # noqa: E402
 from source_formats import _read_tex, _strip_latex_comments, latex_include_targets, latex_project_files  # noqa: E402
 
 MANIFEST_NAME = "batch.json"
@@ -138,7 +138,7 @@ def _manifest_path(target: Path) -> Path:
     return target / MANIFEST_NAME if target.is_dir() else target
 
 
-def batch_report(target: Path, annotate: bool = True) -> dict[str, Any]:
+def batch_report(target: Path, annotate: bool = True, *, rate_target: float | None = None, chapter_target: float | None = None) -> dict[str, Any]:
     manifest_path = _manifest_path(target)
     if not manifest_path.is_file():
         raise ValueError(f"no {MANIFEST_NAME} in {target}; run `ai_batch.py scan <folder> --out-dir {target}` first")
@@ -156,11 +156,13 @@ def batch_report(target: Path, annotate: bool = True) -> dict[str, Any]:
             partial = False
             try:
                 try:
-                    summary = generate_report(Path(entry["scanPath"]), results_path, out_dir / entry["id"], annotate=annotate)
+                    summary = generate_report(Path(entry["scanPath"]), results_path, out_dir / entry["id"], annotate=annotate, target=rate_target, chapter_target=chapter_target)
                 except IncompleteResults:
                     # report what was judged, but mark the row: its rate covers only part of the paper
                     partial = True
-                    summary = generate_report(Path(entry["scanPath"]), results_path, out_dir / entry["id"], annotate=annotate, allow_partial=True)
+                    summary = generate_report(
+                        Path(entry["scanPath"]), results_path, out_dir / entry["id"], annotate=annotate, allow_partial=True, target=rate_target, chapter_target=chapter_target
+                    )
             except Exception as exc:
                 row.update(status="error", note=str(exc))
             else:
@@ -183,7 +185,11 @@ def batch_report(target: Path, annotate: bool = True) -> dict[str, Any]:
                     htmlPath=summary["htmlPath"],
                     pdfPath=summary["pdfPath"],
                     annotatedDocxPath=summary.get("annotatedDocxPath", ""),
+                    residue=len(summary.get("generationResidue") or []),
                 )
+                if summary.get("target"):
+                    row["targetMet"] = bool(summary["target"]["met"])
+                    row["revisionChunks"] = len(summary.get("revisionPlan") or [])
         rows.append(row)
     rows.sort(key=lambda r: (r["status"] != "done", -float(r.get("aiRate") or 0), r["file"]))
 
@@ -201,6 +207,8 @@ def batch_report(target: Path, annotate: bool = True) -> dict[str, Any]:
         "partial": sum(1 for r in rows if r["status"] == "partial"),
         "errors": sum(1 for r in rows if r["status"] == "error"),
         "overallAiRate": round(overall, 4),
+        "target": {"overall": rate_target, "chapter": chapter_target} if rate_target is not None or chapter_target is not None else None,
+        "meetingTarget": sum(1 for r in rows if r.get("targetMet")) if rate_target is not None or chapter_target is not None else None,
         "rows": rows,
         "skipped": manifest.get("skipped", []),
     }
@@ -225,26 +233,50 @@ CSV_COLUMNS = [
     ("topSection", "最需修改章节 / top section"),
     ("topSignals", "高频写作模式 / top patterns"),
     ("repeatedSentences", "前后重复 / repeated"),
+    ("residue", "生成痕迹残留 / chat residue"),
+    ("targetMet", "达标 / meets target"),
+    ("revisionChunks", "需改段数 / chunks to revise"),
     ("htmlPath", "报告 / report"),
     ("note", "备注 / note"),
 ]
 
 
+TARGET_COLUMNS = ("targetMet", "revisionChunks")
+
+
 def write_batch_csv(path: Path, rows: list[dict[str, Any]]) -> None:
-    # utf-8-sig so Excel opens Chinese text correctly
+    # utf-8-sig so Excel opens Chinese text correctly; the target columns only when --target was given
+    with_target = any("targetMet" in row for row in rows)
+    columns = [(key, label) for key, label in CSV_COLUMNS if with_target or key not in TARGET_COLUMNS]
     with path.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.writer(handle)
-        writer.writerow([label for _key, label in CSV_COLUMNS])
+        writer.writerow([label for _key, label in columns])
         for row in rows:
             values = []
-            for key, _label in CSV_COLUMNS:
+            for key, _label in columns:
                 value = row.get(key, "")
                 if key in ("aiRate", "suspiciousAiRate") and value != "":
                     value = percent(float(value))
+                elif key == "targetMet" and value != "":
+                    value = "是" if value else "否"
                 elif isinstance(value, list):
                     value = "、".join(value)
                 values.append(value)
             writer.writerow(values)
+
+
+def target_cell(row: dict[str, Any]) -> str:
+    if "targetMet" not in row:
+        return "-"
+    return "达标" if row["targetMet"] else f"未达标（需改 {row.get('revisionChunks', 0)} 段）"
+
+
+def target_card(summary: dict[str, Any]) -> str:
+    info = summary.get("target")
+    if not info:
+        return ""
+    goal = f"≤ {percent(float(info['overall']))}" if info.get("overall") is not None else f"每章 ≤ {percent(float(info['chapter']))}"
+    return f'<div class="card"><strong>{summary.get("meetingTarget") or 0}/{summary["reported"]}</strong>达到目标 {html.escape(goal)}</div>'
 
 
 STATUS_TEXT = {"done": "已出报告", "partial": "部分判断", "pending": "待判断", "error": "出错"}
@@ -260,6 +292,7 @@ def render_batch_html(summary: dict[str, Any], out_dir: Path) -> str:
             href = Path(path).resolve().as_uri()
         return f'<a href="{html.escape(href)}">{html.escape(label)}</a>'
 
+    with_target = bool(summary.get("target"))
     body = []
     for row in summary["rows"]:
         rate = float(row.get("aiRate") or 0)
@@ -275,7 +308,9 @@ def render_batch_html(summary: dict[str, Any], out_dir: Path) -> str:
             f"<td>{html.escape(row.get('topSection') or '-')}</td>"
             f"<td>{html.escape('、'.join(row.get('topSignals') or []) or '-')}</td>"
             f"<td class=\"num\">{row.get('repeatedSentences', '-')}</td>"
-            f"<td>{links or html.escape(row.get('note', ''))}</td>"
+            f"<td class=\"num {'high' if row.get('residue') else ''}\">{row.get('residue', '-')}</td>"
+            + (f"<td>{target_cell(row)}</td>" if with_target else "")
+            + f"<td>{links or html.escape(row.get('note', ''))}</td>"
             "</tr>"
         )
     skipped = "".join(f"<li>{html.escape(item['path'])}：{html.escape(item['reason'])}</li>" for item in summary.get("skipped", []))
@@ -316,9 +351,10 @@ def render_batch_html(summary: dict[str, Any], out_dir: Path) -> str:
   <div class="card"><strong>{summary['reported']}</strong>已出报告</div>
   <div class="card"><strong>{summary['pending']}</strong>待判断</div>
   <div class="card"><strong>{percent(summary['overallAiRate'])}</strong>按字数加权的整体 AI 率（参考）</div>
+  {target_card(summary)}
 </section>
 <div class="wrap"><table>
-<thead><tr><th>文件</th><th>状态</th><th>AI率（参考）</th><th>总字数</th><th>疑似片段</th><th>最需修改的章节</th><th>高频写作模式</th><th>前后重复</th><th>报告</th></tr></thead>
+<thead><tr><th>文件</th><th>状态</th><th>AI率（参考）</th><th>总字数</th><th>疑似片段</th><th>最需修改的章节</th><th>高频写作模式</th><th>前后重复</th><th>生成痕迹</th>{'<th>达标</th>' if with_target else ''}<th>报告</th></tr></thead>
 <tbody>
 {''.join(body)}
 </tbody>
@@ -355,9 +391,18 @@ def command_scan(args: argparse.Namespace) -> int:
 
 
 def command_report(args: argparse.Namespace) -> int:
-    output = batch_report(Path(args.batch_dir), annotate=not args.no_annotate)
+    output = batch_report(
+        Path(args.batch_dir),
+        annotate=not args.no_annotate,
+        rate_target=parse_rate(args.target, "target"),
+        chapter_target=parse_rate(args.chapter_target, "chapter-target"),
+    )
     brief = {key: output[key] for key in ("documents", "reported", "pending", "errors", "overallAiRate", "summaryHtml", "summaryCsv", "summaryJson")}
-    brief["rows"] = [{key: row.get(key) for key in ("file", "status", "aiRate", "topSection", "note") if row.get(key) is not None} for row in output["rows"]]
+    if output.get("target"):
+        brief["meetingTarget"] = output["meetingTarget"]
+    brief["rows"] = [
+        {key: row.get(key) for key in ("file", "status", "aiRate", "targetMet", "residue", "topSection", "note") if row.get(key) is not None} for row in output["rows"]
+    ]
     print(json.dumps(brief, ensure_ascii=False, indent=2))
     return 0
 
@@ -374,6 +419,8 @@ def build_parser() -> argparse.ArgumentParser:
     report = sub.add_parser("report", help="render every document that has a results JSON, plus batch-summary.html/.csv/.json")
     report.add_argument("batch_dir", help="the --out-dir of the batch scan (or its batch.json)")
     report.add_argument("--no-annotate", action="store_true", help="do not write annotated Word copies")
+    report.add_argument("--target", metavar="RATE", help="target reference AI rate (0.2 or 20): adds a 达标 column and a revision order per paper")
+    report.add_argument("--chapter-target", metavar="RATE", help="target rate for every chapter (0.3 or 30)")
     report.set_defaults(func=command_report)
     return parser
 

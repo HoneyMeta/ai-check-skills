@@ -22,9 +22,10 @@ rewrites only after you confirm.</p>
 </div>
 
 > [!TIP]
-> **New in v0.5**: re-check a revised version (only edited passages are judged again, the report shows before/after),
-> thesis and journal structure (chapter › section; appendix, declarations, acknowledgements and author/fund lines left
-> out), judging packs for long papers with no silent gaps in the rate, and text-layer PDF input. [Read more →](#-new-in-v05)
+> **New in v0.6**: finds leftover chatbot text (reply phrases, `oaicite` citation markers, unfilled placeholders,
+> `**` and `##` in Word); a target rate (`--target 20`) with the passages to revise first and the estimated rate
+> after each; signals for 2026 model habits (rhetorical Q&A, colon reveals, "highlighting the need for" tails);
+> and checks on the assistant's own judgments. [Read more →](#-new-in-v06)
 
 AI-check Skills is an open-source agent skill (Codex, Claude Code, OpenCode, …) for AI-writing
 self-check reports, AI-writing style reduction, and cleanup of repeated sentences in academic papers.
@@ -141,7 +142,31 @@ rendering, or screenshot rendering.
 The scripts do not call AI models and do not produce a final AI probability by themselves. The AI
 assistant remains responsible for judgment and rewriting so the user can see the reasoning.
 
-## 🆕 New in v0.5
+## 🆕 New in v0.6
+
+- **Generation residue**: the report opens with "生成痕迹残留（提交前请处理）": chatbot reply phrases
+  ("以下是为您润色后的…", "Here is the revised version", "I hope this helps"), citation markers pasted from an
+  assistant (`oaicite`, `contentReference[…]`, `turn0search3`, `【4†source】`, `utm_source=chatgpt.com`),
+  unfilled placeholders (【此处插入…】, `[insert citation]`, `[citation needed]`) and Markdown left in Word/PDF
+  text. Quoted text and anonymised names such as "XX大学" are ignored. Residue never changes the rate, but it
+  should go before submission whatever the rate is.
+- **Target rate and revision order**: `report … --target 20` (optionally `--chapter-target 30`) adds the gap to
+  the target, the chapters over it, and the passages to revise first (largest contribution first) with the
+  estimated overall rate after each. Batch mode: `ai_batch.py report <dir> --target 20` adds a "达标" (meets
+  target) column. An estimate on this tool's reference values only.
+- **Signals for newer models**: rhetorical Q&A ("Why…? The answer is…"), colon reveals ("The key insight is
+  simple:"), significance tails (", highlighting the need for…"), "does not merely X; it Y", evaluative openers
+  (Crucially / Importantly …), Chinese 底层逻辑/归根结底 buzzwords, and long methods/results/discussion passages
+  with no number, citation, method name or formula. Up to 12 signals per passage (was 8). English sentences
+  no longer break at `Fig.`, `et al.`, `e.g.`, `No.`.
+- **Judgment checks**: `report` flags high values with no reason or too few signals, high values despite strong
+  evidence, verdicts that contradict values, and near-identical values everywhere, so the assistant re-judges
+  before showing the report. A results file may carry `"judge": "<model>"`; the report shows it and a re-check
+  notes when the two runs were judged by different models.
+
+<details>
+<summary><b>New in v0.5</b></summary>
+
 
 - **Re-check a revision**: `scan new.docx --previous scan1.json --previous-results results1.json` carries the
   earlier judgment over for every unchanged passage, so only edited passages are judged again.
@@ -159,6 +184,8 @@ assistant remains responsible for judgment and rewriting so the user can see the
   marked so their formulaic wording is not counted as AI style. English abstracts are their own passages.
 - **PDF input** (report only): reads the text layer with pypdf, removes running headers, footers and page
   numbers, rejoins wrapped lines; scanned PDFs are refused. Rewrites still need the Word/LaTeX source.
+
+</details>
 
 <details>
 <summary><b>New in v0.4</b></summary>

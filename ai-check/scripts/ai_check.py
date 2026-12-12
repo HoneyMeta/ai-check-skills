@@ -76,6 +76,13 @@ TEMPLATE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("扮演角色套语", re.compile(r"扮演(?:着)?[^。！？；]{0,8}?角色")),
     ("提供新思路收束", re.compile(r"为[^。！？；]{0,30}?提供(?:了)?(?:新的|有益的|重要的|有效的|一种)?(?:思路|视角|参考|借鉴|启示|路径)")),
     ("从到再到递进", re.compile(r"从[^。！？；]{1,12}?到[^。！？；]{1,12}?再到")),
+    # 0.6: rhetorical question answered at once, colon reveals, "彰显了…的重要性" sentence tails
+    ("设问自答", re.compile(r"[？?][”\"」]?\s*(?:答案(?:就)?是|答案很简单|原因(?:就)?在于|原因很简单|这是因为|关键(?:就)?在于|这意味着)")),
+    ("冒号揭示句", re.compile(r"(?:关键|核心|本质|答案|秘诀)(?:就|其实)?(?:在于|是)\s*[:：]|问题(?:就|其实)?在于\s*[:：]")),
+    (
+        "意义拔高尾句",
+        re.compile(r"[，,][^。！？；]{0,30}?(?:体现|彰显|凸显|折射|印证)(?:了|出)[^。！？；]{0,30}?(?:重要性|必要性|价值|意义|潜力|优越性)(?=[。！？；]|$)"),
+    ),
     # English academic prose
     ("In conclusion/summary", re.compile(r"\b(?:in conclusion|in summary|to sum up|all in all)\b", re.I)),
     ("It is worth noting", re.compile(r"\bit is (?:worth noting|important to note|noteworthy) that\b", re.I)),
@@ -86,6 +93,19 @@ TEMPLATE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("In the realm/landscape of", re.compile(r"\bin the (?:realm|landscape|ever-changing world|dynamic world) of\b", re.I)),
     ("serves as a testament", re.compile(r"\bserves? as an? (?:testament|cornerstone|catalyst|stark reminder|powerful reminder)\b", re.I)),
     ("highlights the importance", re.compile(r"\b(?:highlight|underscore|emphasi[sz]e)s? the (?:importance|need|significance|critical role)\b", re.I)),
+    ("设问自答", re.compile(r"\?[”\"]?\s+(?:The answer is|The answer lies|The reason is|The short answer|Simply put)\b")),
+    (
+        "冒号揭示句",
+        re.compile(r"\bthe (?:key|core|central|real|main|big) (?:insight|takeaway|point|lesson|idea|question) (?:here )?is(?: simple| clear| this)?\s*:", re.I),
+    ),
+    (
+        "意义拔高尾句",
+        re.compile(r",\s(?:highlighting|underscoring|emphasi[sz]ing|showcasing|reinforcing) (?:the|its|their|how|our)\b", re.I),
+    ),
+    (
+        "否定递进句",
+        re.compile(r"\b(?:does|do|did|is|are|was|were) not (?:merely|simply|just) [^.;:]{1,60}?(?:;|—|–|,\s*but(?! also))\s*(?:it|they|this|rather)?\b", re.I),
+    ),
 ]
 
 CONNECTORS = (
@@ -125,6 +145,7 @@ GENERIC_CLAIM_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("日益凸显套话", re.compile(r"日益(?:增长|突出|凸显|重要|广泛|迫切)|愈发(?:重要|突出)")),
     ("参考价值套话", re.compile(r"具有一定的?(?:参考|借鉴|指导|应用)(?:价值|意义)")),
     ("政务流行语", re.compile(r"抓手|提质增效|降本增效|全链条|多措并举|落地见效")),
+    ("深层逻辑流行语", re.compile(r"底层逻辑|深层逻辑|核心要义|归根结底|究其本质|本质上[，,]")),
     # English LLM-flavoured vocabulary; each hit is weak evidence only
     (
         "LLM 高频词",
@@ -264,12 +285,22 @@ def join_sentences(left: str, right: str) -> str:
     return f"{left}{right}"
 
 
+# A period after these is an abbreviation, not a sentence end ("Fig. 3", "Smith et al. (2020)", "i.e. 50").
+ABBREVIATION_END_RE = re.compile(r"(?:\b(?:Figs?|Eqs?|Tabs?|Refs?|Secs?|Nos?|Vols?|vs|etc|cf|approx|resp|et al)|\be\.g|\bi\.e)\.$", re.I)
+
+
 def split_sentences(text: str) -> list[str]:
-    return [
-        re.sub(r"\s+", " ", item).strip()
-        for item in SENTENCE_SPLIT_RE.split(text or "")
-        if count_chars(item) > 5
-    ]
+    # Only sentence-level statistics use this; split_paragraph and textHash keep the plain split.
+    merged: list[str] = []
+    for part in SENTENCE_SPLIT_RE.split(text or ""):
+        part = part.strip()
+        if not part:
+            continue
+        if merged and ABBREVIATION_END_RE.search(merged[-1]):
+            merged[-1] = join_sentences(merged[-1], part)
+        else:
+            merged.append(part)
+    return [re.sub(r"\s+", " ", item).strip() for item in merged if count_chars(item) > 5]
 
 
 UNQUANTIFIED_CLAIM_RE = re.compile(
@@ -342,7 +373,30 @@ def context_notes(normalized: str, sentences: list[str], section_title: str | No
     return notes
 
 
-def scan_trace_features(text: str, section_title: str | None = None) -> TraceFeatures:
+EVALUATIVE_OPENER_RE = re.compile(
+    r"^[\"“(]?(?:Crucially|Importantly|Notably|Ultimately|Fundamentally|Interestingly|Remarkably|Critically|Essentially)\s*,"
+)
+RISK_SIGNAL_LIMIT = 12
+CONCRETE_DETAIL_RE = re.compile(r"\d|\$|[①②③④⑤⑥⑦⑧⑨⑩]")
+UNSPECIFIC_ROLES = ("methods", "results", "discussion")
+UNSPECIFIC_MIN_CHARS = 200
+
+
+def lacks_specifics(normalized: str, section_role: str | None, notes: list[str]) -> bool:
+    """A long methods/results/discussion passage with no number, citation, method name, formula or quote."""
+    if section_role not in UNSPECIFIC_ROLES or count_chars(normalized) < UNSPECIFIC_MIN_CHARS:
+        return False
+    if {"符号说明", "步骤描述", "引文占比高"} & set(notes):
+        return False
+    return not (
+        CONCRETE_DETAIL_RE.search(normalized)
+        or EVIDENCE_MARKER_PATTERNS[0][1].search(normalized)
+        or METHOD_NAME_RE.search(normalized)
+        or QUOTED_SPAN_RE.search(normalized)
+    )
+
+
+def scan_trace_features(text: str, section_title: str | None = None, section_role: str | None = None) -> TraceFeatures:
     normalized = re.sub(r"\s+", " ", text or "").strip()
     sentences = split_sentences(normalized)
     sentence_lengths = [count_chars(sentence) for sentence in sentences]
@@ -358,7 +412,8 @@ def scan_trace_features(text: str, section_title: str | None = None) -> TraceFea
     # A chapter roadmap or a symbol list is uniform by nature; its rhythm says nothing.
     uniform = len(sentences) >= 4 and cv is not None and cv < 0.3 and not {"论文结构说明", "符号说明"} & set(notes)
 
-    template_phrases = unique_limited(label for label, pattern in TEMPLATE_PATTERNS if pattern.search(normalized))
+    template_phrases = unique_limited((label for label, pattern in TEMPLATE_PATTERNS if pattern.search(normalized)), 12)
+    evaluative_openers = sum(1 for sentence in sentences if EVALUATIVE_OPENER_RE.search(sentence))
     connector_count = sum(normalized.count(connector) for connector in CONNECTORS) + pattern_count(normalized, EN_CONNECTOR_RE)
     connector_density = round(connector_count / len(sentences), 3) if sentences else 0.0
     # Chinese "——" pairs and English em dashes used as clause glue.
@@ -396,6 +451,8 @@ def scan_trace_features(text: str, section_title: str | None = None) -> TraceFea
         "目标表述泛化" if re.search(r"(?:旨在|力求|致力于).{0,40}(?:高效|可靠|可信|智能化|实用化)", normalized) else "",
         f"句首重复:{'/'.join(openers)}" if openers else "",
         "效果表述缺少数据" if unquantified else "",
+        "句首评价副词" if evaluative_openers >= 2 else "",
+        "缺少具体信息" if lacks_specifics(normalized, section_role, notes) else "",
     ]
 
     mitigating = [
@@ -412,7 +469,7 @@ def scan_trace_features(text: str, section_title: str | None = None) -> TraceFea
     ]
 
     return TraceFeatures(
-        riskSignals=unique_limited(risk_signals),
+        riskSignals=unique_limited(risk_signals, RISK_SIGNAL_LIMIT),
         mitigatingSignals=unique_limited(mitigating),
         templatePhrases=template_phrases,
         connectorCount=connector_count,
@@ -776,6 +833,7 @@ def compact_chunks(chunks: list[Chunk], max_chars: int = MAX_CHARS_PER_CHUNK) ->
         if not pending:
             return
         text = str(pending["text"])
+        role = infer_section_role(pending["sectionType"], pending.get("chapterTitle"), pending.get("sectionTitle"))
         compacted.append(
             Chunk(
                 chunkId=f"chunk-{len(compacted) + 1:04d}",
@@ -784,11 +842,11 @@ def compact_chunks(chunks: list[Chunk], max_chars: int = MAX_CHARS_PER_CHUNK) ->
                 text=text,
                 charCount=count_chars(text),
                 importance=pending["importance"],
-                traceFeatures=scan_trace_features(text, pending.get("sectionTitle")),
+                traceFeatures=scan_trace_features(text, pending.get("sectionTitle"), role),
                 chapterTitle=pending.get("chapterTitle"),
                 sectionPath=list(pending.get("sectionPath") or []),
                 lang=pending.get("lang") or "zh",
-                sectionRole=infer_section_role(pending["sectionType"], pending.get("chapterTitle"), pending.get("sectionTitle")),
+                sectionRole=role,
                 textHash=text_hash(text),
             )
         )
@@ -1250,6 +1308,96 @@ def carry_over(chunks: list[dict[str, Any]], previous: dict[str, Any], previous_
     return {"carriedResults": carried, "changedChunkIds": changed}
 
 
+RESIDUE_KINDS: dict[str, str] = {
+    "chat_reply": "对话回复语",
+    "tool_marker": "AI 工具引用标记",
+    "placeholder": "未填写的占位符",
+    "markdown_marker": "Markdown 符号",
+}
+RESIDUE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    (
+        "chat_reply",
+        re.compile(
+            r"以下是(?:为您|为你|我)?(?:修改|润色|改写|扩写|翻译|优化|整理)(?:后|过)的|希望(?:这|以上)[^。！？\n]{0,12}对(?:您|你)有(?:所)?帮助"
+            r"|作为(?:一个|一名)?(?:AI|人工智能)(?:语言模型|助手)[，,]\s*我"
+            r"|\bHere(?:'s| is) (?:a|the|your) (?:revised|rewritten|polished|improved|updated|edited) (?:version|paragraph|text|draft)\b"
+            r"|\bAs an AI (?:language model|assistant)\b|\bI hope this helps\b|\bCertainly! Here(?:'s| is)\b",
+            re.I,
+        ),
+    ),
+    (
+        "tool_marker",
+        re.compile(r":?contentReference\[oaicite:\d+\](?:\{index=\d+\})?|oaicite|contentReference\[|\bturn\d+(?:search|view|news|file|fetch|image)\d+\b|【\d+(?::\d+)?†[^】]*】|utm_source=chatgpt\.com", re.I),
+    ),
+    (
+        "placeholder",
+        re.compile(
+            r"[\[【［](?:此处|在此|这里)(?:需要?|应)?(?:插入|补充|填写|添加|引用)[^\]】］\n]{0,30}[\]】］]"
+            r"|[（(](?:此处|在此|这里)(?:需要?|应)?(?:插入|补充|填写|添加|引用)[^)）\n]{0,30}[)）]|[\[【（(]待补充[\]】）)]"
+            r"|\[(?:insert|add) [^\]\n]{1,40}\]|\[citation needed\]",
+            re.I,
+        ),
+    ),
+]
+MARKDOWN_BOLD_RE = re.compile(r"\*\*[^*\n]{1,40}\*\*")
+MARKDOWN_HEADING_RE = re.compile(r"^#{1,4}\s+\S")
+RESIDUE_MAX = 60
+
+
+def _inside_quote(text: str, start: int, end: int) -> bool:
+    return any(match.start() <= start and end <= match.end() for match in QUOTED_SPAN_RE.finditer(text))
+
+
+def _residue_excerpt(text: str, start: int, end: int, width: int = 36) -> str:
+    left = max(0, start - width)
+    right = min(len(text), end + width)
+    return ("…" if left else "") + text[left:right] + ("…" if right < len(text) else "")
+
+
+def find_generation_residue(paragraphs: list[str], source_format: str = "") -> list[dict[str, Any]]:
+    """Text left behind by a chat assistant: reply phrases, tool citation markers, placeholders, Markdown.
+
+    These must be removed before submission whatever the AI rate is; they never change the rate.
+    Matches inside quotation marks are skipped (a paper about LLMs may quote such a reply).
+    Markdown markers count only in Word and PDF sources, where they cannot be formatting.
+    """
+    found: list[dict[str, Any]] = []
+    markdown = source_format in ("docx", "pdf")
+    for index, raw in enumerate(paragraphs):
+        marked = parse_heading(raw)
+        text = marked[1] if marked else raw
+        if not text:
+            continue
+        hits: list[tuple[str, int, int]] = []
+        for kind, pattern in RESIDUE_PATTERNS:
+            for match in pattern.finditer(text):
+                if not _inside_quote(text, match.start(), match.end()):
+                    hits.append((kind, match.start(), match.end()))
+        if markdown:
+            bold = [match for match in MARKDOWN_BOLD_RE.finditer(text) if not _inside_quote(text, match.start(), match.end())]
+            if len(bold) >= 2:
+                hits.append(("markdown_marker", bold[0].start(), bold[0].end()))
+            elif MARKDOWN_HEADING_RE.match(text):
+                hits.append(("markdown_marker", 0, min(len(text), text.find(" ") + 1 or len(text))))
+        seen_kinds: set[str] = set()
+        for kind, start, end in sorted(hits, key=lambda hit: hit[1]):
+            if kind in seen_kinds:
+                continue  # one entry per kind and paragraph is enough to find it
+            seen_kinds.add(kind)
+            found.append(
+                {
+                    "kind": kind,
+                    "label": RESIDUE_KINDS[kind],
+                    "match": text[start:end],
+                    "text": _residue_excerpt(text, start, end),
+                    "paragraphIndex": index,
+                }
+            )
+            if len(found) >= RESIDUE_MAX:
+                return found
+    return found
+
+
 def scan_docx(
     path: Path,
     title: str | None = None,
@@ -1302,6 +1450,7 @@ def scan_docx(
             for entry in sorted(skipped.values(), key=lambda item: -item["chars"])
         ],
         "internalRepetition": find_internal_repetition(chunk_dicts),
+        "generationResidue": find_generation_residue(normalize_paragraphs(text), path.suffix.lower().lstrip(".")),
     }
     if recheck is not None:
         data["recheck"] = {
@@ -1457,8 +1606,15 @@ def delta_summary(previous: dict[str, Any], summary: dict[str, Any]) -> dict[str
     before_chapters = previous.get("chapterRates") or {}
     after_chapters = summary.get("chapterRates") or {}
     labels = list(after_chapters) + [label for label in before_chapters if label not in after_chapters]
+    note = "两次自查之间的对比，只说明本工具判断的变化；不是任何检测平台的结果。"
+    judge_before, judge_after = str(previous.get("judge") or ""), str(summary.get("judge") or "")
+    judge_changed = bool(judge_before and judge_after and judge_before != judge_after)
+    if judge_changed:
+        note += f"两次判断的模型不同（{judge_before} → {judge_after}），数值变化可能部分来自判断者不同。"
     return {
         "previousAiRate": previous.get("aiRate"),
+        "previousJudge": judge_before,
+        "judgeChanged": judge_changed,
         "aiRate": summary.get("aiRate"),
         "previousCreatedAt": previous.get("createdAt"),
         "chapters": [
@@ -1470,7 +1626,7 @@ def delta_summary(previous: dict[str, Any], summary: dict[str, Any]) -> dict[str
         "new": len(after_flagged - before_flagged),
         "carriedChunks": sum(1 for item in after_values if item["textHash"] in before_hashes),
         "rejudgedChunks": sum(1 for item in after_values if item["textHash"] not in before_hashes),
-        "note": "两次自查之间的对比，只说明本工具判断的变化；不是任何检测平台的结果。",
+        "note": note,
     }
 
 
@@ -1726,6 +1882,7 @@ def calculate_summary(
         "sectionBreakdown": section_breakdown(scan, rows, judged=judged),
         "topSignals": signal_stats(scan),
         "internalRepetition": list(scan.get("internalRepetition") or []),
+        "generationResidue": list(scan.get("generationResidue") or []),
         "skipped": list(scan.get("skipped") or []),
         "chapterRates": chapter_rates(scan, rows, judged=judged),
         "chunkValues": [
@@ -1742,6 +1899,157 @@ def calculate_summary(
     if cover is not None:
         summary["coverage"] = cover
     return summary
+
+
+def parse_rate(value: Any, name: str = "target") -> float | None:
+    """0.2, 0.20, 20 or "20%" -> 0.2; None stays None."""
+    if value is None or value == "":
+        return None
+    try:
+        rate = float(str(value).strip().rstrip("%％"))
+    except ValueError:
+        raise ValueError(f"--{name} must be a number such as 0.2 or 20") from None
+    if 1 < rate <= 100:
+        rate /= 100
+    if not math.isfinite(rate) or rate < 0 or rate > 1:
+        raise ValueError(f"--{name} must be between 0 and 1 (or 0-100 as a percentage)")
+    return rate
+
+
+def target_plan(rows: list[dict[str, Any]], summary: dict[str, Any], target: float | None, chapter_target: float | None = None) -> dict[str, Any]:
+    """How far the reference rate is from the user's target, and which chunks to revise first.
+
+    Greedy by contribution (flagged characters x value): each planned chunk is assumed to drop
+    below the report threshold after revision. An estimate on this tool's own values only.
+    """
+    total = max(1, int(summary.get("totalChars") or 0))
+    per_chunk: dict[str, dict[str, Any]] = {}
+    for order, row in enumerate(rows):
+        chunk, value = row["chunk"], row["result"].aigcValue
+        chunk_id = str(chunk.get("chunkId") or "")
+        entry = per_chunk.setdefault(
+            chunk_id,
+            {
+                "chunkId": chunk_id,
+                "chapter": chapter_label(chunk),
+                "excerpt": re.sub(r"\s+", " ", str(chunk.get("text") or "")).strip()[:40],
+                "chars": 0,
+                "aigcValue": value,
+                "weighted": 0.0,
+                "order": order,
+            },
+        )
+        chars = count_chars(row["text"])
+        entry["chars"] += chars
+        entry["weighted"] += chars * value
+    ranked = sorted(per_chunk.values(), key=lambda entry: (-entry["weighted"], entry["order"]))
+    rate = sum(entry["weighted"] for entry in ranked) / total
+    current = rate
+    plan: list[dict[str, Any]] = []
+    planned: set[str] = set()
+
+    def take(entry: dict[str, Any], reason: str) -> None:
+        nonlocal current
+        current -= entry["weighted"] / total
+        planned.add(entry["chunkId"])
+        plan.append(
+            {
+                "chunkId": entry["chunkId"],
+                "chapter": entry["chapter"],
+                "excerpt": entry["excerpt"],
+                "chars": entry["chars"],
+                "aigcValue": entry["aigcValue"],
+                "contribution": round(entry["weighted"] / total, 4),
+                "rateAfter": round(max(0.0, current), 4),
+                "for": reason,
+            }
+        )
+
+    if target is not None:
+        for entry in ranked:
+            if current <= target + 1e-9:
+                break
+            take(entry, "overall")
+
+    over: list[dict[str, Any]] = []
+    if chapter_target is not None:
+        for label, item in (summary.get("chapterRates") or {}).items():
+            chars = max(1, int(item.get("chars") or 0))
+            chapter_rate = float(item.get("aiRate") or 0)
+            if chapter_rate <= chapter_target + 1e-9:
+                continue
+            over.append({"chapter": label, "aiRate": chapter_rate, "chars": int(item.get("chars") or 0), "excessRate": round(chapter_rate - chapter_target, 4)})
+            members = [entry for entry in ranked if entry["chapter"] == label]
+            left = sum(entry["weighted"] for entry in members if entry["chunkId"] not in planned) / chars
+            for entry in members:
+                if left <= chapter_target + 1e-9:
+                    break
+                if entry["chunkId"] in planned:
+                    continue
+                left -= entry["weighted"] / chars
+                take(entry, "chapter")
+
+    overall_met = target is None or rate <= target + 1e-9
+    return {
+        "target": {
+            "overall": target,
+            "chapter": chapter_target,
+            "aiRate": round(rate, 4),
+            "met": overall_met and not over,
+            "overallMet": overall_met,
+            "excessRate": round(max(0.0, rate - target), 4) if target is not None else 0.0,
+            "chaptersOverTarget": over,
+            "rateAfterPlan": round(max(0.0, current), 4),
+            "note": "估算：假设清单中的段落改写后不再被标出（AIGC 值 < 0.30）。只针对本工具的参考值，不代表任何检测平台的结果。",
+        },
+        "revisionPlan": plan,
+    }
+
+
+HIGH_VALUE = 0.70
+
+
+def judgment_warnings(scan: dict[str, Any], results: list[Result]) -> list[dict[str, Any]]:
+    """Checks on the assistant's own judgments: reasons, evidence and spread. Fix them before showing the report."""
+    chunks = {str(chunk.get("chunkId") or ""): chunk for chunk in scan.get("chunks", [])}
+    few, strong, mismatch = [], [], []
+    for result in results:
+        features = (chunks.get(result.chunkId) or {}).get("traceFeatures") or {}
+        if result.aigcValue >= HIGH_VALUE and (len(result.signals) < 2 or not result.reason):
+            few.append(result.chunkId)
+        if result.aigcValue >= HIGH_VALUE and len(features.get("mitigatingSignals") or []) >= 3 and not features.get("riskSignals"):
+            strong.append(result.chunkId)
+        if (result.verdict == "human" and result.aigcValue >= 0.45) or (result.verdict == "ai" and result.aigcValue < 0.45):
+            mismatch.append(result.chunkId)
+    shown = lambda ids: "、".join(ids[:10]) + (f" 等 {len(ids)} 段" if len(ids) > 10 else "")  # noqa: E731
+    warnings: list[dict[str, Any]] = []
+    if few:
+        warnings.append({"kind": "high_value_few_signals", "chunkIds": few, "message": f"{shown(few)}：AIGC 值 ≥ 0.70，但理由为空或信号少于两个。补上具体理由和信号，或降低数值。"})
+    if strong:
+        warnings.append(
+            {"kind": "high_value_strong_evidence", "chunkIds": strong, "message": f"{shown(strong)}：AIGC 值 ≥ 0.70，但脚本没找到风险信号，却有三种以上具体证据（引用、数据、方法名等）。请复核。"}
+        )
+    if len(results) >= 10:
+        values = [result.aigcValue for result in results]
+        common = max(set(values), key=values.count)
+        if values.count(common) / len(values) >= 0.8:
+            warnings.append(
+                {"kind": "flat_values", "chunkIds": [], "message": f"{values.count(common)}/{len(values)} 段都给了同一个值 {common}：像是没有逐段判断。请确认每段都读过；各段情况确实相近时可以忽略。"}
+            )
+    if mismatch:
+        warnings.append({"kind": "verdict_value_mismatch", "chunkIds": mismatch, "message": f"{shown(mismatch)}：verdict 与 AIGC 值不一致（human 却 ≥ 0.45，或 ai 却 < 0.45）。"})
+    return warnings
+
+
+def results_judges(paths: Iterable[Path]) -> list[str]:
+    """The optional top-level "judge" of each results file (the model that judged), in order, without repeats."""
+    judges: list[str] = []
+    for path in results_files(paths):
+        payload = load_json(path)
+        judge = str(payload.get("judge") or "").strip() if isinstance(payload, dict) else ""
+        if judge and judge not in judges:
+            judges.append(judge)
+    return judges
 
 
 def coverage_banner(summary: dict[str, Any]) -> str:
@@ -1784,8 +2092,69 @@ def breakdown_rows(sections: list[dict[str, Any]]) -> list[tuple[str, dict[str, 
     return rows
 
 
+RESIDUE_TITLE = "生成痕迹残留（提交前请处理）"
+RESIDUE_NOTE = "对话回复语、AI 工具的引用标记、未填写的占位符或残留的 Markdown 符号。无论 AI 率高低，提交前都应删除或补全；它们不计入 AI 率。"
+TARGET_TITLE = "达标差距与优先修改清单"
+
+
+def target_headline(summary: dict[str, Any]) -> str:
+    info = summary.get("target") or {}
+    plan = summary.get("revisionPlan") or []
+    parts: list[str] = []
+    if info.get("overall") is not None:
+        if info.get("overallMet"):
+            parts.append(f"目标 AI 率（参考）≤ {percent(float(info['overall']))}：当前 {percent(float(info['aiRate']))}，已达标。")
+        else:
+            parts.append(
+                f"目标 AI 率（参考）≤ {percent(float(info['overall']))}：当前 {percent(float(info['aiRate']))}，"
+                f"高出 {round(float(info['excessRate']) * 1000) / 10:.1f} 个百分点。"
+            )
+    over = info.get("chaptersOverTarget") or []
+    if info.get("chapter") is not None:
+        if over:
+            parts.append(f"章节目标 ≤ {percent(float(info['chapter']))}：{len(over)} 章超出（" + "、".join(f"{item['chapter']} {percent(item['aiRate'])}" for item in over[:6]) + "）。")
+        else:
+            parts.append(f"章节目标 ≤ {percent(float(info['chapter']))}：各章均未超出。")
+    if plan:
+        parts.append(f"按下表顺序改写 {len(plan)} 段，估算全文降到 {percent(float(info.get('rateAfterPlan') or 0))}。")
+    return "".join(parts)
+
+
+def plan_rows(summary: dict[str, Any]) -> list[tuple[str, str, str, str, str]]:
+    return [
+        (str(index), f"{item['chunkId']} · {item['chapter']}", f"{item['excerpt']}…", f"{item['aigcValue']:.2f}", percent(float(item["rateAfter"])))
+        for index, item in enumerate(summary.get("revisionPlan") or [], start=1)
+    ]
+
+
 def html_extra_sections(summary: dict[str, Any]) -> str:
     parts: list[str] = []
+    residue = summary.get("generationResidue") or []
+    if residue:
+        body = "\n".join(f"<tr><td>{html.escape(str(item['label']))}</td><td>{html.escape(str(item['text']))}</td></tr>" for item in residue)
+        parts.append(
+            f'  <div class="section-title">{RESIDUE_TITLE}（{len(residue)} 处）</div>\n'
+            f'  <p class="reason">{html.escape(RESIDUE_NOTE)}</p>\n'
+            '  <table class="mini"><thead><tr><th style="width:22%">类型</th><th>原文</th></tr></thead>'
+            f"<tbody>{body}</tbody></table>"
+        )
+    if summary.get("target"):
+        body = "\n".join(
+            f"<tr><td>{number}</td><td>{html.escape(where)}<div class=\"reason\">{html.escape(excerpt)}</div></td><td class=\"num\">{value}</td><td class=\"num\">{after}</td></tr>"
+            for number, where, excerpt, value, after in plan_rows(summary)
+        )
+        table = (
+            '  <table class="mini"><thead><tr><th style="width:8%">顺序</th><th>片段</th><th style="width:14%">AIGC值</th><th style="width:20%">改后全文（估算）</th></tr></thead>'
+            f"<tbody>{body}</tbody></table>\n"
+            if body
+            else ""
+        )
+        parts.append(
+            f'  <div class="section-title">{TARGET_TITLE}</div>\n'
+            f'  <p>{html.escape(target_headline(summary))}</p>\n'
+            f"{table}"
+            f'  <p class="reason">{html.escape(summary["target"]["note"])}</p>'
+        )
     delta = summary.get("delta")
     if delta:
         body = "\n".join(f"<tr><td>{html.escape(chapter)}</td><td class=\"num\">{before}</td><td class=\"num\">{after}</td></tr>" for chapter, before, after in delta_rows(delta))
@@ -1899,7 +2268,7 @@ def render_html(scan: dict[str, Any], rows: list[dict[str, Any]], summary: dict[
     <div>检测时间：{html.escape(detection_time)}</div>
     <div>检测文献：{html.escape(title)}</div>
     <div>作者：{html.escape(author)}</div>
-    <div>检测类型：AIGC 写作检测</div>
+    <div>检测类型：AIGC 写作检测{f"（判断模型：{html.escape(str(summary['judge']))}）" if summary.get("judge") else ""}</div>
     <div>官网：<a class="site-link" href="{OFFICIAL_SITE}">{OFFICIAL_SITE}</a></div>
     <div style="grid-column:1 / -1">检测范围：{html.escape(DETECTION_SCOPE)}</div>
   </section>
@@ -2099,7 +2468,7 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
     def header_card() -> Table:
         meta_data = [
             [paragraph(f"检测时间：{detection_time}", meta_style), paragraph(f"检测文献：{title}", meta_style)],
-            [paragraph(f"作者：{author}", meta_style), paragraph("检测类型：AIGC 写作检测", meta_style)],
+            [paragraph(f"作者：{author}", meta_style), paragraph("检测类型：AIGC 写作检测" + (f"（判断模型：{summary['judge']}）" if summary.get("judge") else ""), meta_style)],
             [paragraph("官网：AI-check / EasyIdea", meta_style), paragraph(f"检测范围：{scope}", meta_style)],
         ]
         meta_table = Table(meta_data, colWidths=[doc.width * 0.38, doc.width * 0.62], hAlign="LEFT")
@@ -2226,6 +2595,26 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
 
     def extra_pdf_sections() -> list[Any]:
         out: list[Any] = []
+        residue = summary.get("generationResidue") or []
+        if residue:
+            data = [[paragraph(item["label"], body_style), paragraph(item["text"], body_style)] for item in residue]
+            out += [
+                section_title(f"{RESIDUE_TITLE}（{len(residue)} 处）"),
+                Spacer(1, 3 * mm),
+                paragraph(RESIDUE_NOTE, note_style),
+                Spacer(1, 2 * mm),
+                mini_table(["类型", "原文"], data, [0.22, 0.78]),
+                Spacer(1, 6 * mm),
+            ]
+        if summary.get("target"):
+            out += [section_title(TARGET_TITLE), Spacer(1, 3 * mm), paragraph(target_headline(summary), body_style), Spacer(1, 2 * mm)]
+            data = [
+                [paragraph(number, score_style), [paragraph(where, body_style), Spacer(1, 2), paragraph(excerpt, reason_style)], paragraph(value, score_style), paragraph(after, score_style)]
+                for number, where, excerpt, value, after in plan_rows(summary)
+            ]
+            if data:
+                out += [mini_table(["顺序", "片段", "AIGC值", "改后全文（估算）"], data, [0.08, 0.58, 0.14, 0.2]), Spacer(1, 2 * mm)]
+            out += [paragraph(summary["target"]["note"], note_style), Spacer(1, 6 * mm)]
         delta = summary.get("delta")
         if delta:
             data = [[paragraph(chapter, body_style), paragraph(before, score_style), paragraph(after, score_style)] for chapter, before, after in delta_rows(delta)]
@@ -2395,21 +2784,30 @@ def generate_report(
     *,
     allow_partial: bool = False,
     previous: Path | None = None,
+    target: float | None = None,
+    chapter_target: float | None = None,
 ) -> dict[str, Any]:
     """Render HTML/PDF from a scan and the assistant's results (one or several files, or a folder).
 
     Every chunk needs a result: otherwise skipped chunks would silently lower the overall rate.
     ``allow_partial`` reports over the judged text instead, with a banner saying so.
+    ``target`` / ``chapter_target`` (0-1) add the gap to the user's target and a revision order.
     """
     scan = load_json(scan_path)
-    paths = [results_path] if isinstance(results_path, (str, Path)) else list(results_path)
-    results, duplicates = merge_results(Path(path) for path in paths)
+    paths = [Path(results_path)] if isinstance(results_path, (str, Path)) else [Path(path) for path in results_path]
+    results, duplicates = merge_results(paths)
     cover = coverage(scan, results)
     if not cover["complete"] and not allow_partial:
         raise IncompleteResults(cover)
     rows = get_report_rows(scan, results)
     summary = calculate_summary(scan, rows, results, cover)
     summary["createdAt"] = datetime.now().astimezone().isoformat(timespec="seconds")
+    judges = results_judges(paths)
+    if judges:
+        summary["judge"] = " / ".join(judges)
+    summary["judgmentWarnings"] = judgment_warnings(scan, results)
+    if target is not None or chapter_target is not None:
+        summary.update(target_plan(rows, summary, target, chapter_target))
     if duplicates:
         summary["duplicateChunkIds"] = duplicates
     if previous is not None:
@@ -2617,6 +3015,7 @@ def command_scan(args: argparse.Namespace) -> int:
         "chunks": len(data["chunks"]),
         "totalChars": data["totalChars"],
         "internalRepetition": len(data["internalRepetition"]),
+        "generationResidue": len(data["generationResidue"]),
         "skipped": [f"{item['label']}: {item['paragraphs']} 段 / {item['chars']} 字" for item in data.get("skipped", []) if item["kind"] != "short"],
     }
     for key in ("includedFiles", "missingIncludes", "extraction"):
@@ -2640,11 +3039,15 @@ def command_report(args: argparse.Namespace) -> int:
             annotate=not args.no_annotate,
             allow_partial=args.allow_partial,
             previous=Path(args.previous) if args.previous else None,
+            target=parse_rate(args.target, "target"),
+            chapter_target=parse_rate(args.chapter_target, "chapter-target"),
         )
     except IncompleteResults as exc:
         print(f"AI-check: {exc}", file=sys.stderr)
         print(json.dumps({"error": "incomplete-results", "coverage": exc.coverage}, ensure_ascii=False, indent=2))
         return 2
+    for warning in output.get("judgmentWarnings") or []:
+        print(f"AI-check judgment warning ({warning['kind']}): {warning['message']}", file=sys.stderr)
     print(json.dumps(output, ensure_ascii=False, indent=2))
     return 0
 
@@ -2699,6 +3102,8 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--no-annotate", action="store_true", help="DOCX: do not write the copy with one Word comment per flagged passage")
     report.add_argument("--allow-partial", action="store_true", help="report even if some chunks have no result (rate over judged text, with a banner)")
     report.add_argument("--previous", metavar="SUMMARY_JSON", help="summary JSON of an earlier self-check: adds a comparison block")
+    report.add_argument("--target", metavar="RATE", help="target reference AI rate (0.2 or 20): adds the gap and a revision order")
+    report.add_argument("--chapter-target", metavar="RATE", help="target rate for every chapter (0.3 or 30)")
     report.set_defaults(func=command_report)
 
     sheet = sub.add_parser("sheet", help="split a long paper into judging packs (judge-NN.md + results-NN.json skeletons)")

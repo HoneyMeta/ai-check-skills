@@ -8,10 +8,15 @@ Required visible fields:
 - Detection time
 - Document title
 - Author when available
-- Detection type: `AIGC 写作检测`
+- Detection type: `AIGC 写作检测`, followed by `（判断模型：…）` when the results carry a `judge`
 - AI rate, suspicious AI rate, human-writing rate
 - Suspicious AI-writing character count and total character count
 - Fragment distribution
+- Generation residue (`生成痕迹残留（提交前请处理）`, n 处) when the scan found any: one row per
+  residue with its kind and the surrounding text; placed first, before the chapter breakdown
+- Target block (`达标差距与优先修改清单`) when `report --target` / `--chapter-target` is given: the gap,
+  the chapters over the chapter target, then a table (order, chunk and chapter with an excerpt, value,
+  estimated overall rate after revising it) and the note that this is an estimate on this tool's values
 - Chapter breakdown (`章节分布`), one row per chapter ranked by weighted contribution, at most 12
   rows; under each chapter up to three indented subsection rows (`tr.sub` in HTML)
 - Skipped content (`未纳入检测的内容`) in one line: each kind (references, appendix, declaration,
@@ -53,9 +58,12 @@ Annotated Word copy (DOCX sources, written by `report` unless `--no-annotate`):
 
 Summary JSON (`AI-check-EasyIdea-AI-rate-summary-<time>.json`) keeps `chapterRates`, `chunkValues`
 (chunkId, textHash, aigcValue, chapter), `skipped`, `coverage` and `createdAt`, so a later
-`report --previous` can compare against it.
+`report --previous` can compare against it. Since 0.6 it also has `generationResidue`,
+`judgmentWarnings`, `judge` (when given) and, with a target, `target` and `revisionPlan`.
 
 Batch summary (`ai_batch.py report`): `batch-summary.html`, `batch-summary.csv` (UTF-8 with BOM so
 Excel shows Chinese correctly) and `batch-summary.json`, one row per document sorted by reference AI
 rate, with relative links to each document's report folder. A document with incomplete results is
-reported over its judged text with status `partial` (部分判断) and a coverage column.
+reported over its judged text with status `partial` (部分判断) and a coverage column. Every row shows
+the number of residue items (`生成痕迹`); with `--target` the table adds `达标` (met, or not met with the
+number of chunks to revise) and the CSV adds `达标 / meets target` and `需改段数 / chunks to revise`.
