@@ -27,12 +27,16 @@ Required visible fields:
 - Re-check comparison (`与上次自查对比`) when `report --previous` is given: overall rate before → after,
   per-chapter before/after, resolved / remaining / new flagged passages, carried and re-judged chunk
   counts, and the note that this compares two runs of this self-check, not detector results
-- Frequent writing patterns (`高频写作模式`) from deterministic signals, at most 10 rows
+- Frequent writing patterns (`高频写作模式`) from deterministic signals, at most 10 rows, with an
+  `原文示例` column: the words that triggered the signal (`traceFeatures.signalExamples`)
+- `结构提示：…` lines under the skipped-content note when the scan has `structureWarnings`
 - Repeated sentences (`前后重复表述`) when the scan found any, labelled as an in-document check
   rather than a plagiarism result
 - A table with `原文内容` and `疑似AI写作率`
 - Each suspicious row should keep `AIGC值：0.xxx` in a stable text format
 - Reason notes may appear below the original text and must not replace the original content
+- `命中：「…」「…」` below the reason lists up to three signal excerpts that lie inside that row's text;
+  Word comments carry the same line
 - EasyIdea link: `https://honeymeta.com/easyidea/`
 
 PDF output should contain selectable text. If a PDF backend is unavailable, write HTML and clearly

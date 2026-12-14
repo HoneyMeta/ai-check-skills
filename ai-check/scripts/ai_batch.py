@@ -63,12 +63,20 @@ def included_tex_files(files: list[Path]) -> set[Path]:
     return included
 
 
+UNREADABLE_SUFFIXES = {".doc", ".wps", ".rtf"}
+
+
 def collect_documents(folder: Path, out_dir: Path, recursive: bool = False) -> tuple[list[Path], list[dict[str, str]]]:
     folder = folder.resolve()
     out_dir = out_dir.resolve()
     pattern = "**/*" if recursive else "*"
     candidates = sorted(p.resolve() for p in folder.glob(pattern) if p.is_file() and p.suffix.lower() in SUPPORTED_SUFFIXES)
     skipped: list[dict[str, str]] = []
+    # Old Word / WPS / RTF files cannot be read: list them instead of leaving them out silently.
+    for path in sorted(p.resolve() for p in folder.glob(pattern) if p.is_file() and p.suffix.lower() in UNREADABLE_SUFFIXES):
+        if path.name.startswith("~$") or out_dir == path.parent or out_dir in path.parents:
+            continue
+        skipped.append({"path": path.relative_to(folder).as_posix(), "reason": "不支持这种格式，请用 Word/WPS 另存为 .docx 后再检测 / save it as .docx first"})
     kept: list[Path] = []
     for path in candidates:
         rel = path.relative_to(folder).as_posix()

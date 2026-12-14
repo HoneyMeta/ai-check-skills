@@ -219,6 +219,8 @@ class TraceFeatures:
     # Context that explains formulaic wording (thesis roadmap, procedure steps, symbol list,
     # quoted text, chapter summary). Neither risk nor mitigation: the assistant weighs it.
     contextNotes: list[str] = field(default_factory=list)
+    # The words behind a signal, one short excerpt per signal: {"模板表达:背景浪潮套语": "在数字经济快速发展的背景下"}.
+    signalExamples: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -332,6 +334,15 @@ def repeated_openers(sentences: list[str]) -> list[str]:
     return [opener for opener, count in counts.items() if count >= 3 and count / len(sentences) >= 0.4]
 
 
+EXAMPLE_LIMIT = 36
+
+
+def signal_excerpt(text: str) -> str:
+    """At most 36 characters of the matched words: the start and end of a longer match."""
+    one = re.sub(r"\s+", " ", text or "").strip()
+    return one if len(one) <= EXAMPLE_LIMIT else f"{one[:16]}…{one[-16:]}"
+
+
 def unquantified_claims(sentences: list[str]) -> int:
     """Sentences that claim a strong effect ("显著提升", "significantly improves") without any number."""
     return sum(1 for sentence in sentences if UNQUANTIFIED_CLAIM_RE.search(sentence) and not re.search(r"\d", sentence))
@@ -421,11 +432,15 @@ def scan_trace_features(text: str, section_title: str | None = None, section_rol
 
     generic_labels: list[str] = []
     generic_count = 0
+    generic_example = ""
     for label, pattern in GENERIC_CLAIM_PATTERNS:
         count = pattern_count(normalized, pattern)
         if count:
             generic_count += count
             generic_labels.append(label)
+            if not generic_example:
+                found = pattern.search(normalized)
+                generic_example = found.group(0) if found else ""
 
     evidence_markers = unique_limited(
         label for label, pattern in EVIDENCE_MARKER_PATTERNS if pattern.search(normalized)
@@ -434,21 +449,23 @@ def scan_trace_features(text: str, section_title: str | None = None, section_rol
     openers = repeated_openers(sentences)
     unquantified = unquantified_claims(sentences)
 
+    contribution = re.search(
+        r"主要研究工作如下|具体研究内容如下|本文(?:提出|构建|设计).{0,80}(?:方法|框架).{0,80}(?:实验结果|结果表明)"
+        r"|\b(?:our|the main) contributions (?:are|of this (?:paper|work))\b",
+        normalized,
+        re.I,
+    )
+    vague_goal = re.search(r"(?:旨在|力求|致力于).{0,40}(?:高效|可靠|可信|智能化|实用化)", normalized)
+    generic_signal = f"泛化套话:{'/'.join(unique_limited(generic_labels, 3))}" if generic_count else ""
+
     risk_signals = [
         *(f"模板表达:{label}" for label in template_phrases),
         "句式节奏过于均匀" if uniform else "",
         "连接词密集" if connector_density >= 0.45 and connector_count >= 3 else "",
         "破折号偏多" if dash_count >= 2 else "",
-        f"泛化套话:{'/'.join(unique_limited(generic_labels, 3))}" if generic_count else "",
-        "贡献罗列结构"
-        if re.search(
-            r"主要研究工作如下|具体研究内容如下|本文(?:提出|构建|设计).{0,80}(?:方法|框架).{0,80}(?:实验结果|结果表明)"
-            r"|\b(?:our|the main) contributions (?:are|of this (?:paper|work))\b",
-            normalized,
-            re.I,
-        )
-        else "",
-        "目标表述泛化" if re.search(r"(?:旨在|力求|致力于).{0,40}(?:高效|可靠|可信|智能化|实用化)", normalized) else "",
+        generic_signal,
+        "贡献罗列结构" if contribution else "",
+        "目标表述泛化" if vague_goal else "",
         f"句首重复:{'/'.join(openers)}" if openers else "",
         "效果表述缺少数据" if unquantified else "",
         "句首评价副词" if evaluative_openers >= 2 else "",
@@ -468,8 +485,26 @@ def scan_trace_features(text: str, section_title: str | None = None, section_rol
         else "",
     ]
 
+    final_signals = unique_limited(risk_signals, RISK_SIGNAL_LIMIT)
+    examples: dict[str, str] = {}
+    for label, pattern in TEMPLATE_PATTERNS:
+        if f"模板表达:{label}" in final_signals and f"模板表达:{label}" not in examples:
+            found = pattern.search(normalized)
+            if found and found.group(0).strip():
+                examples[f"模板表达:{label}"] = signal_excerpt(found.group(0))
+    if generic_signal in final_signals and generic_example.strip():
+        examples[generic_signal] = signal_excerpt(generic_example)
+    if contribution and "贡献罗列结构" in final_signals:
+        examples["贡献罗列结构"] = signal_excerpt(contribution.group(0))
+    if vague_goal and "目标表述泛化" in final_signals:
+        examples["目标表述泛化"] = signal_excerpt(vague_goal.group(0))
+    if unquantified and "效果表述缺少数据" in final_signals:
+        claim = next((sentence for sentence in sentences if UNQUANTIFIED_CLAIM_RE.search(sentence) and not re.search(r"\d", sentence)), "")
+        if claim:
+            examples["效果表述缺少数据"] = signal_excerpt(claim)
+
     return TraceFeatures(
-        riskSignals=unique_limited(risk_signals, RISK_SIGNAL_LIMIT),
+        riskSignals=final_signals,
         mitigatingSignals=unique_limited(mitigating),
         templatePhrases=template_phrases,
         connectorCount=connector_count,
@@ -483,6 +518,7 @@ def scan_trace_features(text: str, section_title: str | None = None, section_rol
         repeatedOpeners=openers,
         unquantifiedClaimCount=unquantified,
         contextNotes=notes,
+        signalExamples=examples,
     )
 
 
@@ -490,15 +526,46 @@ SENTENCE_END_RE = re.compile(r"[。！？!?；;]")
 NUMBERED_HEADING_RE = re.compile(r"^(?:第[一二三四五六七八九十百千万\d]+[章节部分篇]|[0-9]+(?:\.[0-9]+){0,4}(?:\s+|[、.．]\s*)?[一-鿿A-Za-z])")
 # "2019年以来……"、"3种方法……"、"20%的样本……" are sentences that merely start with a number.
 NUMBER_STARTS_SENTENCE_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?\s*(?:年|月|日|%|％|个|种|项|名|人|次|倍|篇|组|类|位|家|台|款|条|株|只|例|天|小时|分钟|秒)")
+# Words that start with one of those measure characters: "1.2 人工智能发展现状", "2.3 类别不平衡", "3.1 组件设计".
+UNIT_WORD_RE = re.compile(
+    r"^[0-9]+(?:\.[0-9]+)*\s+(?:人工|人类|人機|人机|人才|人口|人员|人文|人體|人体|人物|人群|人脸|人為|人为|人際|人际|类别|类型|类比|类脑|组件|组织|组成|组合|组网|"
+    r"项目|个性|个体|个人|个案|位置|位姿|位移|条件|条款|次优|次级|次生|例题|例证|家庭|家族|家用|天气|天线|天然|台灣|台湾|台站|台风|种群|种子|种类|"
+    r"名称|名词|篇章|款式|株型|日志|日常|日程|月度|年度|年龄|年代|倍频|倍增|秒级)"
+)
+# "1.2 人工智能…", "3.1 组件设计": a dotted section number, a space, then a word that happens to start with a measure character.
+DOTTED_COUNT_NOUN_RE = re.compile(r"^[0-9]{1,2}(?:\.[0-9]{1,2})+\s+[个种项名人次篇组类位家台款条株只例]")
+SPACED_CHAPTER_RE = re.compile(r"^第\s*([一二三四五六七八九十百\d]{1,4})\s*([章篇节])\s*")
+TABLE_ROW_NUMBER_RE = re.compile(r"(?<![A-Za-z\d.])\d+(?:\.\d+)?%?(?![A-Za-z\d])")
+MEASURE_ONLY_RE = re.compile(r"^(?:dB|Hz|kHz|MHz|GHz|ms|s|min|h|m|cm|mm|nm|μm|um|km|kg|g|mg|mL|ml|L|V|mV|A|mA|W|kW|K|Pa|kPa|MPa|N|rpm|fps|bit|bits|px|pt|epochs?)\b", re.I)
 CAPTION_RE = re.compile(r"^(?:图|表|Fig\.?|Figure|Table)\s*\d+(?:[.\-－–]\d+)*(?:\s+|[:：.．]\s*|$)", re.I)
+
+
+def tighten_heading(text: str) -> str:
+    """"第 1 章 绪论" → "第1章 绪论" (Word templates often put spaces around the chapter number)."""
+    normalized = re.sub(r"\s+", " ", text or "").strip()
+    return SPACED_CHAPTER_RE.sub(lambda m: f"第{m.group(1)}{m.group(2)} ", normalized).strip()
 
 
 def looks_like_numbered_heading(text: str) -> bool:
     """A numbered heading such as "1 绪论" or "第二章 方法": short, no sentence punctuation."""
-    normalized = re.sub(r"\s+", " ", text or "").strip()
-    if not NUMBERED_HEADING_RE.match(normalized) or NUMBER_STARTS_SENTENCE_RE.match(normalized):
+    normalized = tighten_heading(text)
+    if not NUMBERED_HEADING_RE.match(normalized):
         return False
-    return count_chars(normalized) <= 60 and not SENTENCE_END_RE.search(normalized)
+    if NUMBER_STARTS_SENTENCE_RE.match(normalized) and not (DOTTED_COUNT_NOUN_RE.match(normalized) or UNIT_WORD_RE.match(normalized)):
+        return False
+    if count_chars(normalized) > 60 or SENTENCE_END_RE.search(normalized):
+        return False
+    plain = re.match(r"^([0-9]+(?:\.[0-9]+){0,4})[、.．]?\s*(.*)$", normalized)
+    if plain and not normalized.startswith("第"):
+        parts = plain.group(1).split(".")
+        title = plain.group(2)
+        if int(parts[0]) == 0 or int(parts[0]) > 30 or any(len(part) > 2 for part in parts):
+            return False  # 0.5 mm, 2019 …, 3.125 …
+        if title[:1].islower() or MEASURE_ONLY_RE.match(title):
+            return False  # "10 dB", "2 dB at 5 kHz", "3 layers"
+        if len(TABLE_ROW_NUMBER_RE.findall(title)) >= 2:
+            return False  # a table row: "4 STFT LFCN+CAM 90.82 0.9073 1.09"
+    return True
 
 
 def looks_like_caption(text: str) -> bool:
@@ -551,12 +618,12 @@ BACK_MATTER_KINDS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 SECTION_ROLE_RULES: list[tuple[str, re.Pattern[str]]] = [
-    ("introduction", re.compile(r"绪论|引言|前言|导论|研究背景|Introduction|Background and motivation", re.I)),
-    ("related_work", re.compile(r"相关工作|相关研究|文献综述|研究现状|国内外.{0,4}现状|理论基础|Related work|Literature review|Background", re.I)),
-    ("methods", re.compile(r"方法|模型|算法|设计|实现|框架|原理|材料与|Method|Approach|Model|Framework|Algorithm|Design|Implementation", re.I)),
-    ("results", re.compile(r"实验|结果|分析|评估|测试|验证|仿真|Experiment|Result|Evaluation|Analysis", re.I)),
-    ("discussion", re.compile(r"讨论|Discussion", re.I)),
-    ("conclusion", re.compile(r"结论|总结|结束语|展望|小结|Conclusion|Summary", re.I)),
+    ("introduction", re.compile(r"绪论|緒論|引言|前言|导论|導論|研究背景|Introduction|Background and motivation", re.I)),
+    ("related_work", re.compile(r"相关工作|相關工作|相关研究|相關研究|文献综述|文獻綜述|文獻探討|研究现状|研究現狀|国内外.{0,4}现状|理论基础|理論基礎|Related work|Literature review|Background", re.I)),
+    ("methods", re.compile(r"方法|模型|算法|設計|设计|实现|實現|框架|原理|材料与|材料與|Method|Approach|Model|Framework|Algorithm|Design|Implementation", re.I)),
+    ("results", re.compile(r"实验|實驗|结果|結果|分析|评估|評估|测试|測試|验证|驗證|仿真|Experiment|Result|Evaluation|Analysis", re.I)),
+    ("discussion", re.compile(r"讨论|討論|Discussion", re.I)),
+    ("conclusion", re.compile(r"结论|結論|总结|總結|结束语|結束語|展望|小结|小結|Conclusion|Summary", re.I)),
 ]
 
 
@@ -605,7 +672,7 @@ def analyze_structure(paragraphs: list[str]) -> DocumentStructure:
         text = marked[1] if marked else raw.strip()
         if marked and marked[0]:
             mark_levels.append((marked[0], text))
-        if CN_CHAPTER_RE.match(text) and looks_like_numbered_heading(text):
+        if CN_CHAPTER_RE.match(tighten_heading(text)) and looks_like_numbered_heading(text):
             chapter_style = True
         if looks_like_numbered_heading(text) and DOTTED_NUMBER_RE.match(text):
             dotted += 1
@@ -639,7 +706,7 @@ def _in_sequence(number: int, numbers: frozenset[int]) -> bool:
 
 def numbered_heading_level(text: str, structure: DocumentStructure) -> int | None:
     """Outline level implied by a heading's own numbering, or None when it is not a numbered heading."""
-    normalized = re.sub(r"\s+", " ", text or "").strip()
+    normalized = tighten_heading(text)
     if count_chars(normalized) > 80 or SENTENCE_END_RE.search(normalized[:-1]):
         return None
     if CN_CHAPTER_RE.match(normalized) and looks_like_numbered_heading(normalized):
@@ -664,6 +731,19 @@ def numbered_heading_level(text: str, structure: DocumentStructure) -> int | Non
             return dotted.group(1).count(".") + 1
         # "1. 数据来源" under 一、/（一） headings is a third-level heading in Chinese journals
         return 3 if structure.cnLevel1 and not structure.chapterStyle else 1
+    return None
+
+
+def heading_number(text: str) -> tuple[int, ...] | None:
+    """(3,) for "第3章 …" / "3 Methods", (3, 2) for "3.2 …"; None when the heading has no Arabic or Chinese chapter number."""
+    normalized = tighten_heading(text)
+    found = re.match(r"^第([一二三四五六七八九十百\d]{1,4})[章篇]", normalized)
+    if found:
+        value = found.group(1)
+        return (int(value) if value.isdigit() else cn_number(value),)
+    found = re.match(r"^([0-9]{1,2}(?:\.[0-9]{1,2}){0,4})(?:[、.．]|\s)", normalized)
+    if found and looks_like_numbered_heading(normalized):
+        return tuple(int(part) for part in found.group(1).split("."))
     return None
 
 
@@ -745,12 +825,17 @@ def is_detectable(section_type: SectionType) -> bool:
     return section_type in ("abstract", "body", "conclusion")
 
 
+TOC_LEADER_RE = re.compile(r"(?:\.{6,}|…{3,}|·{6,})(?:\d{1,4}|[ivxlcdm]{1,6})?$", re.I)
+
+
 def is_toc_entry(text: str) -> bool:
     compact = re.sub(r"\s+", "", text or "")
     if not compact:
         return False
     if re.fullmatch(r"目录|目次|TableofContents", compact, re.I):
         return True
+    if TOC_LEADER_RE.search(compact):
+        return True  # dot leaders, with or without the page number: "1.1 研究背景..........3"
     if re.match(r"^(目录|目次)", compact) and re.search(r"(?:摘要|Abstract|第[一二三四五六七八九十百千万\d]+章|[0-9]+(?:\.[0-9]+){1,4})", compact, re.I):
         return True
     return bool(
@@ -780,6 +865,20 @@ def strip_section_label(text: str, section_type: SectionType) -> str:
     if section_type == "conclusion":
         return re.sub(r"^(?:结论|总结|结束语|展望|Conclusion)\s*[:：]?\s*", "", normalized, flags=re.I).strip() or normalized
     return normalized
+
+
+TABLE_TOKEN_RE = re.compile(r"[-+−]?\d+(?:[.,]\d+)*%?")
+
+
+def looks_like_table_rows(text: str) -> bool:
+    """Table rows left in PDF or plain text: space-separated cells, mostly bare numbers, no sentence punctuation.
+
+    Counted by whitespace tokens, so a Chinese sentence full of numbers ("2019年1月至2023年12月收治的1200例…") is not a table."""
+    tokens = (text or "").split()
+    if len(tokens) < 5 or count_chars(text) < 24:
+        return False
+    numeric = sum(1 for token in tokens if TABLE_TOKEN_RE.fullmatch(token))
+    return numeric / len(tokens) >= 0.4 and len(re.findall(r"[。！？；，;]|[.!?,](?:\s|$)", text)) <= 1
 
 
 def is_non_content_text(text: str, section_type: SectionType | None = None) -> bool:
@@ -929,6 +1028,7 @@ def build_chunks(
     expect_keyword_payload = False
     before_main = True
     in_toc = False
+    chapter_no: int | None = None  # number of the current chapter when its heading carries one
 
     def set_heading(title: str, level: int) -> None:
         nonlocal path, chapter, current_title
@@ -962,6 +1062,10 @@ def build_chunks(
         if KEYWORDS_LINE_RE.match(paragraph) and not re.fullmatch(r"关键词|关键字|Keywords?|KeyWords?", compact, re.I):
             log.add("keywords", paragraph)
             expect_keyword_payload = False
+            if current_type == "abstract":
+                # The keyword line closes the abstract: what follows without a heading is body text, not abstract.
+                current_type = "body"
+                path, chapter, current_title = [], None, ""
             continue
 
         # Back matter: appendix, declarations, achievements, acknowledgements, symbol and figure lists
@@ -983,6 +1087,30 @@ def build_chunks(
 
         level = numbered_heading_level(paragraph, structure)
         inferred = infer_section_type(paragraph)
+        number = heading_number(paragraph) if not forced_heading else None
+        if number and level is not None and not (in_toc and is_toc_entry(paragraph)):
+            # Unmarked "N Title" / "N.M Title" lines must continue the numbering; otherwise they are data or list items.
+            first = number[0]
+            if chapter_no is None:
+                in_order = first <= 3 or len(number) > 1
+            elif len(number) == 1:
+                in_order = chapter_no <= first <= chapter_no + 3
+            else:
+                in_order = chapter_no <= first <= chapter_no + 3
+            front = chapter is None or bool(re.fullmatch(r"摘要|中文摘要|英文摘要|Abstract", re.sub(r"\s+", "", chapter), re.I))
+            if not in_order:
+                level = None
+                if inferred == "chapter_title":
+                    inferred = "body"
+            elif len(number) > 1 and first != chapter_no and (front or chapter_no is not None):
+                # "2.1 …" arrives but the chapter-2 heading was never seen (lost in a PDF, typed as a picture, …)
+                placeholder = f"第 {first} 章（未识别到章标题）" if detect_lang(paragraph) == "zh" else f"Section {first} (heading not detected)"
+                set_heading(placeholder, 1)
+                chapter_is_conclusion = False
+                back_kind = None
+                chapter_no = first
+            else:
+                chapter_no = first
         if inferred in ("body", "chapter_title") and level is not None:
             inferred = "chapter_title"
         elif inferred == "chapter_title" and level is None:
@@ -1005,6 +1133,8 @@ def build_chunks(
             before_main = False
             back_kind = None
             set_heading(paragraph, level)
+            if level <= 1 and not number:
+                chapter_no = None  # an unnumbered or marked chapter: the next numbered heading starts a new count
             if level <= 1:
                 chapter_is_conclusion = bool(re.search(r"结论|总结|展望|Conclusion", paragraph, re.I))
             current_type = "conclusion" if chapter_is_conclusion or re.search(r"结论|总结|展望|Conclusion", paragraph, re.I) else "body"
@@ -1044,6 +1174,9 @@ def build_chunks(
         if in_toc and (is_toc_entry(paragraph) or count_chars(paragraph) < 80):
             log.add("toc", paragraph)
             continue
+        if in_toc and current_type == "other":
+            in_toc = False  # long prose with no heading in between: the table of contents is over
+            current_type = "body"
         if not is_detectable(section_type):
             log.add(back_kind if section_type == "other" and back_kind else SKIP_KIND_FOR_TYPE.get(section_type, "other"), paragraph)
             continue
@@ -1052,6 +1185,9 @@ def build_chunks(
             continue
 
         stripped = strip_section_label(paragraph, section_type)
+        if looks_like_table_rows(stripped):
+            log.add("table", stripped)
+            continue
         if is_non_content_text(stripped, section_type):
             log.add("caption" if looks_like_caption(stripped) else "keywords" if KEYWORDS_LINE_RE.match(stripped) else "short", stripped)
             continue
@@ -1221,19 +1357,36 @@ def is_probable_document_title(text: str) -> bool:
     return True
 
 
-def summarize_title(path: Path, text: str, explicit_title: str | None = None, metadata_title: str | None = None) -> str:
+# Not a title: Word's PDF printer name, a file name, or a date from the cover page.
+NOT_A_TITLE_RE = re.compile(
+    r"^Microsoft Word\s*-|\.(?:docx?|tex|pdf|wps)$|^\d{4}\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?$|^\d{4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?$|"
+    r"^(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4}$",
+    re.I,
+)
+
+
+def summarize_title(
+    path: Path, text: str, explicit_title: str | None = None, metadata_title: str | None = None, running_title: str | None = None
+) -> str:
     if explicit_title and explicit_title.strip():
         return explicit_title.strip()[:120]
     # A Markdown thesis that starts with "# 摘 要" has no title heading: that is a section, not the title.
-    if metadata_title and metadata_title.strip() and infer_section_type(metadata_title) == "body" and not back_matter_kind(metadata_title):
-        return metadata_title.strip()[:120]
+    meta = (metadata_title or "").strip()
+    if meta and not NOT_A_TITLE_RE.search(meta) and infer_section_type(meta) == "body" and not back_matter_kind(meta):
+        return meta[:120]
+    if path.suffix.lower() == ".pdf":
+        # A PDF cover page is laid out in pieces (dates, codes, half titles): use the running header, else the file name.
+        running = (running_title or "").strip()
+        if running and is_probable_document_title(running):
+            return running[:120]
+        return path.stem or "untitled"
     for line in normalize_paragraphs(text):
         if parse_heading(line):
             break  # first styled heading: the body has started
         inferred = infer_section_type(line)
         if inferred in ("abstract", "chapter_title", "conclusion", "references"):
             break
-        if is_probable_document_title(line):
+        if is_probable_document_title(line) and not NOT_A_TITLE_RE.search(line.strip()):
             return line[:120]
     return path.stem or "untitled"
 
@@ -1269,6 +1422,7 @@ SKIPPED_LABELS = {
     "lists": "图表目录",
     "backmatter": "其他非正文内容",
     "caption": "图表标题",
+    "table": "表格内容",
     "short": "过短的行（标题、列表项等）",
     "filtered": "按 --only-section / --exclude-section 排除",
     "other": "其他非正文内容",
@@ -1398,6 +1552,30 @@ def find_generation_residue(paragraphs: list[str], source_format: str = "") -> l
     return found
 
 
+def structure_warnings(chunks: list[dict[str, Any]], extraction: dict[str, Any] | None = None) -> list[dict[str, str]]:
+    """Signs that headings were not recognised, so chapter figures in the report may be wrong."""
+    warnings: list[dict[str, str]] = []
+    total = sum(int(chunk.get("charCount") or 0) for chunk in chunks) or 1
+    titles = [str(chunk.get("chapterTitle") or "") for chunk in chunks]
+    front = re.compile(r"^(?:摘\s*要|中文摘要|英文摘要|Abstract)$", re.I)
+    chapters = [title for title in titles if title and not front.match(title.strip())]
+    if len(chunks) >= 20 and not chapters:
+        warnings.append({"code": "no_headings", "message": "没有识别到章节标题，章节分布不可用。Word 原稿请给标题套用“标题 1/标题 2”样式，PDF 请尽量改用 DOCX/LaTeX 原文件。/ No chapter headings were recognised."})
+    if any("未识别到章标题" in title or "heading not detected" in title for title in titles):
+        warnings.append({"code": "chapters_inferred", "message": "有的章标题没有识别到，已按小节编号补出“第 N 章（未识别到章标题）”。/ Some chapter headings were inferred from section numbers."})
+    abstract_chars = sum(int(chunk.get("charCount") or 0) for chunk in chunks if chunk.get("sectionType") == "abstract")
+    if abstract_chars > max(3000, 0.15 * total):
+        warnings.append({"code": "abstract_too_long", "message": f"摘要部分有 {abstract_chars} 字，可能把正文也算进了摘要（摘要后的标题没有识别到）。/ The abstract looks too long: headings after it were probably missed."})
+    if len(chunks) >= 40 and titles:
+        top, count = max(((title, titles.count(title)) for title in set(titles)), key=lambda item: item[1])
+        if count >= 0.8 * len(chunks):
+            warnings.append({"code": "single_chapter", "message": f"{count}/{len(chunks)} 段都归在“{top or '（无标题）'}”下，章节可能没有识别全。/ Most chunks fall under one heading: chapters were probably missed."})
+    removed = int((extraction or {}).get("lineNumbersRemoved") or 0)
+    if removed:
+        warnings.append({"code": "line_numbers_removed", "message": f"PDF 每行带行号，已去掉 {removed} 个行号。/ Removed {removed} margin line numbers from the PDF."})
+    return warnings
+
+
 def scan_docx(
     path: Path,
     title: str | None = None,
@@ -1439,7 +1617,9 @@ def scan_docx(
         "tool": "AI-check",
         "sourcePath": str(path.resolve()),
         "sourceFormat": path.suffix.lower().lstrip("."),
-        "documentTitle": summarize_title(path, text, explicit_title=title, metadata_title=metadata.get("title")),
+        "documentTitle": summarize_title(
+            path, text, explicit_title=title, metadata_title=metadata.get("title"), running_title=(metadata.get("extraction") or {}).get("runningTitle")
+        ),
         "author": author or metadata.get("author") or "unknown",
         "createdAt": datetime.now().astimezone().isoformat(timespec="seconds"),
         "totalChars": sum(chunk.charCount for chunk in chunks),
@@ -1451,6 +1631,7 @@ def scan_docx(
         ],
         "internalRepetition": find_internal_repetition(chunk_dicts),
         "generationResidue": find_generation_residue(normalize_paragraphs(text), path.suffix.lower().lstrip(".")),
+        "structureWarnings": structure_warnings(chunk_dicts, metadata.get("extraction")),
     }
     if recheck is not None:
         data["recheck"] = {
@@ -1633,11 +1814,39 @@ def delta_summary(previous: dict[str, Any], summary: dict[str, Any]) -> dict[str
 def signal_stats(scan: dict[str, Any], limit: int = 10) -> list[dict[str, Any]]:
     """How many chunks show each deterministic risk signal, most frequent first."""
     counts: dict[str, list[str]] = {}
+    samples: dict[str, str] = {}
     for chunk in scan.get("chunks", []):
-        for signal in (chunk.get("traceFeatures") or {}).get("riskSignals") or []:
+        features = chunk.get("traceFeatures") or {}
+        examples = features.get("signalExamples") or {}
+        for signal in features.get("riskSignals") or []:
             counts.setdefault(str(signal), []).append(str(chunk.get("chunkId") or ""))
+            if signal in examples and signal not in samples:
+                samples[str(signal)] = str(examples[signal])
     ranked = sorted(counts.items(), key=lambda item: (-len(item[1]), item[0]))
-    return [{"signal": signal, "chunks": len(ids), "examples": ids[:3]} for signal, ids in ranked[:limit]]
+    return [{"signal": signal, "chunks": len(ids), "examples": ids[:3], "sample": samples.get(signal, "")} for signal, ids in ranked[:limit]]
+
+
+def fragment_hits(chunk: dict[str, Any], text: str, limit: int = 3) -> list[str]:
+    """The signal excerpts of a chunk that lie inside one report fragment (both ends of a shortened excerpt)."""
+    examples = ((chunk.get("traceFeatures") or {}).get("signalExamples") or {}).values()
+    flat = re.sub(r"\s+", " ", text or "")
+    hits: list[str] = []
+    for excerpt in examples:
+        parts = [part for part in str(excerpt).split("…") if part]
+        if parts and all(part in flat for part in parts) and excerpt not in hits:
+            hits.append(str(excerpt))
+        if len(hits) >= limit:
+            break
+    return hits
+
+
+def hits_html(row: dict[str, Any]) -> str:
+    hits = row.get("hits") or []
+    return f'\n    <div class="reason">{html.escape(hits_text(hits))}</div>' if hits else ""
+
+
+def hits_text(hits: list[str]) -> str:
+    return "命中：" + "".join(f"「{hit}」" for hit in hits) if hits else ""
 
 
 def chunk_to_dict(chunk: Chunk) -> dict[str, Any]:
@@ -1849,7 +2058,7 @@ def get_report_rows(scan: dict[str, Any], results: list[Result]) -> list[dict[st
             if not normalized or normalized in seen:
                 continue
             seen.add(normalized)
-            rows.append({"chunk": chunk, "result": result, "text": text})
+            rows.append({"chunk": chunk, "result": result, "text": text, "hits": fragment_hits(chunk, text)})
     return rows
 
 
@@ -1884,6 +2093,7 @@ def calculate_summary(
         "internalRepetition": list(scan.get("internalRepetition") or []),
         "generationResidue": list(scan.get("generationResidue") or []),
         "skipped": list(scan.get("skipped") or []),
+        "structureWarnings": list(scan.get("structureWarnings") or []),
         "chapterRates": chapter_rates(scan, rows, judged=judged),
         "chunkValues": [
             {
@@ -2181,12 +2391,12 @@ def html_extra_sections(summary: dict[str, Any]) -> str:
     signals = summary.get("topSignals") or []
     if signals:
         body = "\n".join(
-            f"<tr><td>{html.escape(str(item['signal']))}</td><td>{item['chunks']}</td><td>{html.escape('、'.join(item['examples']))}</td></tr>"
+            f"<tr><td>{html.escape(str(item['signal']))}</td><td>{item['chunks']}</td><td>{html.escape(str(item.get('sample') or '-'))}</td><td>{html.escape('、'.join(item['examples']))}</td></tr>"
             for item in signals
         )
         parts.append(
             '  <div class="section-title">高频写作模式（脚本统计，供改写参考）</div>\n'
-            '  <table class="mini"><thead><tr><th>信号</th><th>出现片段数</th><th>示例片段</th></tr></thead>'
+            '  <table class="mini"><thead><tr><th>信号</th><th>出现片段数</th><th>原文示例</th><th>示例片段</th></tr></thead>'
             f"<tbody>{body}</tbody></table>"
         )
     repetition = summary.get("internalRepetition") or []
@@ -2205,6 +2415,8 @@ def html_extra_sections(summary: dict[str, Any]) -> str:
     skipped = skipped_line(summary)
     if skipped:
         parts.append(f'  <p class="reason">{html.escape(skipped)}</p>')
+    for item in summary.get("structureWarnings") or []:
+        parts.append(f'  <p class="reason">结构提示：{html.escape(str(item.get("message") or ""))}</p>')
     return "\n".join(parts)
 
 
@@ -2220,7 +2432,7 @@ def render_html(scan: dict[str, Any], rows: list[dict[str, Any]], summary: dict[
         f"""<tr>
   <td class="original">
     <div class="original-text">{html.escape(row["text"])}</div>
-    <div class="reason">检测原因：{html.escape(report_reason(row["result"]))}</div>
+    <div class="reason">检测原因：{html.escape(report_reason(row["result"]))}</div>{hits_html(row)}
   </td>
   <td class="score">AIGC值：{row["result"].aigcValue:.3f}</td>
 </tr>"""
@@ -2632,10 +2844,10 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
         signals = summary.get("topSignals") or []
         if signals:
             data = [
-                [paragraph(item["signal"], body_style), paragraph(item["chunks"], score_style), paragraph("、".join(item["examples"]), reason_style)]
+                [paragraph(item["signal"], body_style), paragraph(item["chunks"], score_style), paragraph(item.get("sample") or "-", reason_style), paragraph("、".join(item["examples"]), reason_style)]
                 for item in signals
             ]
-            out += [section_title("高频写作模式（脚本统计，供改写参考）"), Spacer(1, 3 * mm), mini_table(["信号", "出现片段数", "示例片段"], data, [0.5, 0.16, 0.34]), Spacer(1, 6 * mm)]
+            out += [section_title("高频写作模式（脚本统计，供改写参考）"), Spacer(1, 3 * mm), mini_table(["信号", "出现片段数", "原文示例", "示例片段"], data, [0.34, 0.12, 0.34, 0.2]), Spacer(1, 6 * mm)]
         repetition = summary.get("internalRepetition") or []
         if repetition:
             data = []
@@ -2656,6 +2868,8 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
         skipped = skipped_line(summary)
         if skipped:
             out += [paragraph(skipped, note_style), Spacer(1, 6 * mm)]
+        for item in summary.get("structureWarnings") or []:
+            out += [paragraph(f"结构提示：{item.get('message') or ''}", note_style), Spacer(1, 3 * mm)]
         return out
 
     detection_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -2705,6 +2919,8 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
         original_cell: list[Any] = [paragraph(row["text"], body_style)]
         if reason:
             original_cell.extend([Spacer(1, 2), paragraph(f"检测原因：{reason}", reason_style)])
+        if row.get("hits"):
+            original_cell.extend([Spacer(1, 1), paragraph(hits_text(row["hits"]), reason_style)])
         score = Paragraph(
             f'<b>{label}</b><br/><font color="{accent.hexval()}">AIGC值：{value:.3f}</font>',
             score_style,
@@ -2963,6 +3179,9 @@ def write_sheets(scan: dict[str, Any], out_dir: Path, pack_chars: int = 12000, o
             lines.append(f"## {chunk['chunkId']} · {where} · {chunk.get('sectionRole', 'other')} · {chunk.get('lang', 'zh')}")
             if features.get("riskSignals"):
                 lines.append(f"- 风险信号：{'、'.join(features['riskSignals'])}")
+            examples = list((features.get("signalExamples") or {}).items())[:6]
+            if examples:
+                lines.append("- 命中片段：" + "；".join(f"{label}「{excerpt}」" for label, excerpt in examples))
             if features.get("mitigatingSignals"):
                 lines.append(f"- 缓和信号：{'、'.join(features['mitigatingSignals'])}")
             if features.get("contextNotes"):
@@ -3018,6 +3237,8 @@ def command_scan(args: argparse.Namespace) -> int:
         "generationResidue": len(data["generationResidue"]),
         "skipped": [f"{item['label']}: {item['paragraphs']} 段 / {item['chars']} 字" for item in data.get("skipped", []) if item["kind"] != "short"],
     }
+    if data.get("structureWarnings"):
+        brief["structureWarnings"] = [item["message"] for item in data["structureWarnings"]]
     for key in ("includedFiles", "missingIncludes", "extraction"):
         if data.get(key):
             brief[key] = data[key]

@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.7.0 (2026-12-13)
+
+- Headings in unstyled text (TXT, PDF, Word without heading styles): `第 1 章` with spaces is normalised;
+  "N.M 人工智能…" style headings whose word starts with a measure character are accepted (dotted number + count
+  noun, or a list of words such as 人工/类别/组件/项目/位置); plain "N Title" needs N ≤ 30, parts of at most two
+  digits, a title that is not lower-case, not a bare unit (dB, Hz, ms …) and not two or more bare numbers (a
+  table row). An unmarked numbered heading must continue the chapter number (`chapter_no` ≤ N ≤ `chapter_no` + 3);
+  a dotted heading whose chapter was never seen opens `第 N 章（未识别到章标题）` / `Section N (heading not
+  detected)`. Marked headings (Word styles, `#`, `\section`) are unchanged, so DOCX/Markdown/LaTeX chunks and
+  `textHash` stay the same (checked on eight real documents).
+- A keywords line closes the abstract; dot-leader lines (`……3`, `......5`) are contents entries and contents mode
+  ends at the first long paragraph; space-separated rows that are at least 40% bare numbers with at most one
+  sentence mark are skipped as `table` (表格内容). Traditional Chinese section names map to section roles.
+- PDF (`pdf_source.py`): margin line numbers are found per page as the longest run of numbered lines counting up
+  by one (leading or trailing, any width) and removed when at least 60% of text pages carry such a run
+  (`extraction.lineNumbersRemoved`); running headers seen on at least 3 pages and 15% of pages, or twice when
+  heading-shaped, are dropped (a heading-shaped one is kept once); headings `第 N 章`, `N.M. Title`, `目录`,
+  `Contents`; dot-leader lines end a paragraph; spaced CJK runs are closed up and `deep -learning` fixed.
+- `traceFeatures.signalExamples` ({signal: excerpt}, at most 36 characters, first 16 … last 16 when longer) for
+  template and generic-claim signals, 贡献罗列结构, 目标表述泛化 and 效果表述缺少数据. Judging packs list
+  `命中片段`; `topSignals` rows carry `sample` (report column `原文示例`); report rows and Word comments add
+  `命中：「…」` for up to three excerpts inside the row's text. Older scans without the field still render;
+  rates are unchanged.
+- `structureWarnings` in the scan ({code, message}: `no_headings`, `chapters_inferred`, `abstract_too_long`,
+  `single_chapter`, `line_numbers_removed`), printed by `scan` and shown as `结构提示` in the report.
+- `ai_batch.py scan` lists `.doc`, `.wps` and `.rtf` files under `skipped` with a save-as-.docx note.
+
 ## 0.6.0 (2026-12-12)
 
 - Generation residue: the scan lists `generationResidue` (kind, match, surrounding text, paragraph index):

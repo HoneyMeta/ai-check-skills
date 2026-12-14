@@ -22,10 +22,10 @@ rewrites only after you confirm.</p>
 </div>
 
 > [!TIP]
-> **New in v0.6**: finds leftover chatbot text (reply phrases, `oaicite` citation markers, unfilled placeholders,
-> `**` and `##` in Word); a target rate (`--target 20`) with the passages to revise first and the estimated rate
-> after each; signals for 2026 model habits (rhetorical Q&A, colon reveals, "highlighting the need for" tails);
-> and checks on the assistant's own judgments. [Read more →](#-new-in-v06)
+> **New in v0.7**: chapters are found in Word files without heading styles, TXT and PDF ("1.2 人工智能发展现状" is a
+> heading, table rows and "0 dB" are not); PDF margin line numbers, alternating running headers, contents pages and
+> table rows no longer leak into the text; reports and Word comments quote the words behind each signal; and a
+> warning when the chapter structure was not recognised. [Read more →](#-new-in-v07)
 
 AI-check Skills is an open-source agent skill (Codex, Claude Code, OpenCode, …) for AI-writing
 self-check reports, AI-writing style reduction, and cleanup of repeated sentences in academic papers.
@@ -142,7 +142,28 @@ rendering, or screenshot rendering.
 The scripts do not call AI models and do not produce a final AI probability by themselves. The AI
 assistant remains responsible for judgment and rewriting so the user can see the reasoning.
 
-## 🆕 New in v0.6
+## 🆕 New in v0.7
+
+- **Chapters in unstyled text**: numbered headings in Word files without heading styles, TXT and PDF count only when
+  they continue the numbering. "1.2 人工智能发展现状", "2.3 类别不平衡问题" and "第 1 章 绪论" (with spaces) are found;
+  table rows ("4 STFT … 90.82 0.9073"), "0 dB" and a "1. 数据采集" list item are not chapters. "2.1 …" with no
+  chapter-2 heading gives "第 2 章（未识别到章标题）"; a keywords line ends the abstract; dot-leader contents lines
+  and table rows are skipped; Traditional Chinese chapter names (緒論, 結論, 討論, 實驗) get their section roles.
+- **Cleaner PDF text**: margin line numbers in submission manuscripts ("Abstract5", "underwa-461 ter") are removed;
+  running headers that alternate between pages (thesis title left, chapter right) no longer land mid-sentence;
+  "1. Introduction" / "2.1. Constant Q Transform" are split out as headings; justified "特 征 做 自 适 应" is closed
+  up; titles are no longer "Microsoft Word - …" or a date. On an 85-page master's thesis the chapters went from
+  "ABSTRACT plus two table rows" to all six, with 53 contents lines skipped; a line-numbered manuscript lost 536
+  line numbers and all 8 sections were found.
+- **The words behind a signal**: every signal keeps the text that triggered it (at most 36 characters). Judging
+  packs list "命中片段", the report's frequent-patterns table gains an "原文示例" column, and each flagged passage and
+  Word comment ends with "命中：「…」". The rate does not change.
+- **Structure warnings**: scans carry `structureWarnings` (no headings, inferred chapters, an abstract that is too
+  long, one chapter holding almost everything, PDF line numbers removed), shown by the CLI and in the report. Batch
+  scans list `.doc`, `.wps` and `.rtf` files with "save as .docx" instead of leaving them out silently.
+
+<details>
+<summary><b>New in v0.6</b></summary>
 
 - **Generation residue**: the report opens with "生成痕迹残留（提交前请处理）": chatbot reply phrases
   ("以下是为您润色后的…", "Here is the revised version", "I hope this helps"), citation markers pasted from an
@@ -163,6 +184,8 @@ assistant remains responsible for judgment and rewriting so the user can see the
   evidence, verdicts that contradict values, and near-identical values everywhere, so the assistant re-judges
   before showing the report. A results file may carry `"judge": "<model>"`; the report shows it and a re-check
   notes when the two runs were judged by different models.
+
+</details>
 
 <details>
 <summary><b>New in v0.5</b></summary>

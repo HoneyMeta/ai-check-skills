@@ -38,7 +38,12 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
    chunk's `chapterTitle` and `sectionPath` (chapter › subsection), so chunks never mix chapters.
    Each chunk also has `lang` (`zh`/`en`, an English abstract is its own chunk), `sectionRole`
    (abstract, introduction, related-work, methods, results, discussion, conclusion, other) and
-   `textHash`. Code blocks, tables, figures, display math, references, the table of contents, fund/author
+   `textHash`. In unstyled text (TXT, PDF, a Word file without heading styles) a numbered line counts as a
+   heading only when it continues the numbering; `2.1 …` without a chapter-2 heading gives
+   `第 2 章（未识别到章标题）`, and a keywords line ends the abstract. Read `structureWarnings` (no headings,
+   inferred chapters, an abstract that is too long, one chapter holding almost everything, PDF line numbers
+   removed) and tell the user: the chapter figures depend on it, and the Word/LaTeX source with heading
+   styles is the fix. Code blocks, tables, figures, display math, references, the table of contents, fund/author
    lines (基金项目、作者简介、分类号、DOI), keywords and the back matter (appendix, originality
    declaration and authorization, publications during study, acknowledgements, symbol and figure lists)
    are skipped; `skipped` lists each kind with paragraph and character counts and a sample. Tell the
@@ -46,7 +51,8 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
    Options: `--include-tables` (DOCX table text), `--include-appendix` (judge the appendix too),
    `--only-section 第三章` / `--exclude-section 1.4` (repeatable; matches any part of the section path).
    PDF: only PDFs with a text layer (exported from Word/LaTeX) work; scanned PDFs are refused (no OCR).
-   Running headers, footers and page numbers are removed and wrapped lines rejoined, but extraction is
+   Running headers, footers, page numbers and margin line numbers (submission manuscripts) are removed,
+   spaced-out Chinese ("特 征 提 取") is closed up and wrapped lines rejoined, but extraction is
    never perfect: say the result is from a PDF (`extraction` in the scan), prefer the DOCX/LaTeX source
    when the user has it, and remember a PDF can be checked but not revised.
    The scan also lists `internalRepetition`: near-identical sentences that appear twice in the paper.
@@ -56,6 +62,8 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
 2. Judge chunks in order. Use each chunk's `traceFeatures.riskSignals` and
    `traceFeatures.mitigatingSignals` as evidence, but do not treat them as a score;
    `traceFeatures.contextNotes` explain formulaic but legitimate wording (see Detection Guidance).
+   `traceFeatures.signalExamples` holds the words behind each signal (at most 36 characters); look at them
+   before trusting a signal, and quote them in the reason when they decide the value.
    Long paper (more than about 60 chunks): run `scripts/ai_check.py sheet <scan.json> --out-dir <packs>`.
    It writes judging packs `judge-01.md`, `judge-02.md`, … (about 12,000 characters each, split at
    chapter boundaries) and a `results-NN.json` skeleton beside each with `aigcValue: null`. Read one

@@ -20,7 +20,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from ai_check import REPORT_MIN_VALUE, get_report_rows, iter_body_paragraph_elements, paragraph_units, percent, w_tag  # noqa: E402
+from ai_check import REPORT_MIN_VALUE, get_report_rows, hits_text, iter_body_paragraph_elements, paragraph_units, percent, w_tag  # noqa: E402
 from ai_rewrite_docx import XML_SPACE, locate_span, run_of  # noqa: E402
 
 COMMENT_AUTHOR = "AI-check"
@@ -78,13 +78,15 @@ def _locate(paragraphs: list[Any], text: str, start: int) -> tuple[int, int, int
     return None
 
 
-def comment_lines(result: Any, first: bool) -> list[str]:
+def comment_lines(result: Any, first: bool, hits: list[str] | None = None) -> list[str]:
     lines = [f"AI-check 参考值 {percent(result.aigcValue)}（{VERDICT_LABELS.get(result.verdict, result.verdict)}）"]
     if result.reason.strip():
         lines.append(f"原因：{result.reason.strip()}")
     signals = [signal.strip() for signal in result.signals if signal.strip()]
     if signals:
         lines.append(f"信号：{'、'.join(signals)}")
+    if hits:
+        lines.append(hits_text(hits[:3]))
     if first:
         lines.append(DISCLAIMER)
     return lines
@@ -105,10 +107,12 @@ def annotate_docx(source: Path, scan: dict[str, Any], results: list[Any], output
     groups: list[dict[str, Any]] = []
     for row in rows:
         chunk_id = str(row["chunk"].get("chunkId") or "")
+        hits = row.get("hits") or []
         if groups and groups[-1]["chunkId"] == chunk_id:
             groups[-1]["fragments"].append(row["text"])
+            groups[-1]["hits"] += [hit for hit in hits if hit not in groups[-1]["hits"]]
         else:
-            groups.append({"chunkId": chunk_id, "result": row["result"], "fragments": [row["text"]]})
+            groups.append({"chunkId": chunk_id, "result": row["result"], "fragments": [row["text"]], "hits": list(hits)})
 
     output.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, output)
@@ -139,7 +143,7 @@ def annotate_docx(source: Path, scan: dict[str, Any], results: list[Any], output
         if first_run is None or last_run is None:
             unanchored.append(group["chunkId"])
             continue
-        lines = comment_lines(group["result"], first=not annotated)
+        lines = comment_lines(group["result"], first=not annotated, hits=group["hits"])
         comment = document.add_comment(
             [Run(first_run, None), Run(last_run, None)], text=lines[0], author=COMMENT_AUTHOR, initials=COMMENT_INITIALS
         )
