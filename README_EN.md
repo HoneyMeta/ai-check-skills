@@ -22,10 +22,10 @@ rewrites only after you confirm.</p>
 </div>
 
 > [!TIP]
-> **New in v0.7**: chapters are found in Word files without heading styles, TXT and PDF ("1.2 人工智能发展现状" is a
-> heading, table rows and "0 dB" are not); PDF margin line numbers, alternating running headers, contents pages and
-> table rows no longer leak into the text; reports and Word comments quote the words behind each signal; and a
-> warning when the chapter structure was not recognised. [Read more →](#-new-in-v07)
+> **New in v0.8**: text that was silently lost or silently judged. `\\[4pt]` inside a LaTeX formula no longer swallows the
+> sections after it; numbered headings such as "8 References" and "5 Acknowledgements" are recognised in PDFs, so the
+> reference list is not part of the rate; a LaTeX appendix is listed as skipped and can be judged on request; and a file
+> with no readable text says so. [Read more →](#-new-in-v08)
 
 AI-check Skills is an open-source agent skill (Codex, Claude Code, OpenCode, …) for AI-writing
 self-check reports, AI-writing style reduction, and cleanup of repeated sentences in academic papers.
@@ -142,7 +142,27 @@ rendering, or screenshot rendering.
 The scripts do not call AI models and do not produce a final AI probability by themselves. The AI
 assistant remains responsible for judgment and rewriting so the user can see the reasoning.
 
-## 🆕 New in v0.7
+## 🆕 New in v0.8
+
+This release fixes reading, not judging. On 20 open-access papers, each scanned as LaTeX and as PDF, the old version read
+7 of 40 wrongly; all 7 are right now. The chunks of 64 local documents that already worked are unchanged.
+
+- **LaTeX text no longer disappears**: the line break `\\[4pt]` was taken for the start of a formula and the text after it
+  was dropped, sections included (one paper went from 19,261 to 34,015 characters). `\section{Method}\label{sec:m}` no
+  longer adds the label to the title; the sentence after `\paragraph{Setup.}` and the words after `\end{equation}` stay.
+  When a figure or table has no `\end`, reading resumes at the next `\section`, with a warning.
+- **References stay out of the rate**: "8 References", "VI. REFERENCES", "七、参考文献" and "5 Acknowledgements" are recognised in
+  PDF, TXT and unstyled Word files (one PDF had 36,000 characters of references judged as body text). Numbered items
+  after the references no longer open a new chapter, and theses with a reference list per chapter are read to the end.
+- **LaTeX appendix**: the text after `\appendix` or the bibliography command used to vanish. It is now listed as skipped,
+  and `--include-appendix` judges it. Use that option for a thesis with one `\printbibliography` per chapter.
+- **Smaller fixes**: report titles without `\vspace` and similar commands; a warning when a file has no text to judge
+  (for example, when it is all pictures or text boxes).
+- The rate of a paper that had one of these problems will differ from the old version. With `--previous`, unchanged
+  passages keep their earlier judgment and only the recovered ones need a new one.
+
+<details>
+<summary><b>New in v0.7</b></summary>
 
 - **Chapters in unstyled text**: numbered headings in Word files without heading styles, TXT and PDF count only when
   they continue the numbering. "1.2 人工智能发展现状", "2.3 类别不平衡问题" and "第 1 章 绪论" (with spaces) are found;
@@ -161,6 +181,8 @@ assistant remains responsible for judgment and rewriting so the user can see the
 - **Structure warnings**: scans carry `structureWarnings` (no headings, inferred chapters, an abstract that is too
   long, one chapter holding almost everything, PDF line numbers removed), shown by the CLI and in the report. Batch
   scans list `.doc`, `.wps` and `.rtf` files with "save as .docx" instead of leaving them out silently.
+
+</details>
 
 <details>
 <summary><b>New in v0.6</b></summary>

@@ -753,6 +753,11 @@ def back_matter_kind(text: str) -> str | None:
     for kind, pattern in BACK_MATTER_KINDS:
         if pattern.search(compact) or pattern.search(spaced):
             return kind
+    bare = strip_heading_number(text)
+    if bare != spaced:  # "5 Acknowledgements", "六、致谢"
+        for kind, pattern in BACK_MATTER_KINDS:
+            if kind in ("acknowledgements", "declaration", "achievements") and (pattern.search(bare) or pattern.search(bare.replace(" ", ""))):
+                return kind
     return None
 
 
@@ -779,8 +784,34 @@ def text_hash(text: str) -> str:
     return hashlib.sha1(comparable_text(text).encode("utf-8")).hexdigest()[:12]
 
 
+HEADING_NUMBER_PREFIX_RE = re.compile(
+    r"^(?:第\s*[一二三四五六七八九十百\d]{1,4}\s*[章篇节]|\d{1,2}[.．、]?|[IVX]{1,4}[.．]|[一二三四五六七八九十]{1,3}[、.．])\s*(?=[A-Za-z\u4e00-\u9fff])"
+)
+REFERENCES_TITLE_RE = re.compile(r"^(参考文献|References?|Bibliography|ReferenceList|ReferencesandNotes|WorksCited|LiteratureCited)$", re.I)
+
+
+def strip_heading_number(text: str) -> str:
+    """"8 References" → "References", "七、参考文献" → "参考文献" (short heading lines only)."""
+    normalized = re.sub(r"\s+", " ", text or "").strip()
+    if len(normalized) > 40:
+        return normalized
+    return HEADING_NUMBER_PREFIX_RE.sub("", normalized, count=1)
+
+
+# What a chapter title after the reference list does not contain, and an entry or a caption there does.
+REFERENCE_ITEM_RE = re.compile(r"[:：,，;；]|(?:19|20)\d{2}|-$")
+
+
+def is_references_heading(paragraph: str) -> bool:
+    marked = parse_heading(paragraph)
+    return bool(REFERENCES_TITLE_RE.match(re.sub(r"\s+", "", strip_heading_number(marked[1] if marked else paragraph))))
+
+
 def infer_section_type(text: str) -> SectionType:
     compact = re.sub(r"\s+", "", text or "")
+    bare = re.sub(r"\s+", "", strip_heading_number(text))
+    if bare != compact and (REFERENCES_TITLE_RE.match(bare) or NON_PROSE_SECTION_RE.fullmatch(bare)):
+        compact = bare  # "8 References", "5 Acknowledgements": numbered, still not body text
     if re.fullmatch(r"目录|目次|TableofContents", compact, re.I):
         return "other"
     if re.match(r"^(摘要|中文摘要|Abstract)([:：].*)?$", compact, re.I):
@@ -789,7 +820,7 @@ def infer_section_type(text: str) -> SectionType:
         return "keywords"
     if re.match(r"^(结论|总结|结束语|展望|Conclusion)([:：].*)?$", compact, re.I):
         return "conclusion"
-    if re.match(r"^(参考文献|References|Bibliography)$", compact, re.I):
+    if REFERENCES_TITLE_RE.match(compact):
         return "references"
     if NON_PROSE_SECTION_RE.fullmatch(compact):
         return "other"
@@ -800,6 +831,8 @@ def infer_section_type(text: str) -> SectionType:
 
 def is_standalone_heading(text: str, section_type: SectionType) -> bool:
     compact = re.sub(r"\s+", "", text or "")
+    if section_type in ("references", "other"):
+        compact = re.sub(r"\s+", "", strip_heading_number(text))
     if section_type == "abstract":
         return bool(re.fullmatch(r"摘要|中文摘要|Abstract", compact, re.I))
     if section_type == "keywords":
@@ -807,7 +840,7 @@ def is_standalone_heading(text: str, section_type: SectionType) -> bool:
     if section_type == "conclusion":
         return bool(re.fullmatch(r"结论|总结|结束语|展望|Conclusion", compact, re.I))
     if section_type == "references":
-        return bool(re.fullmatch(r"参考文献|References|Bibliography", compact, re.I))
+        return bool(REFERENCES_TITLE_RE.match(compact))
     if section_type == "other":
         return bool(NON_PROSE_SECTION_RE.fullmatch(compact))
     return False
@@ -1038,7 +1071,8 @@ def build_chunks(
             chapter = title[:120]
         current_title = title[:120]
 
-    for paragraph in paragraphs:
+    last_references = max((i for i, text in enumerate(paragraphs) if is_references_heading(text)), default=-1)
+    for index, paragraph in enumerate(paragraphs):
         # Headings marked by the reader (Word heading styles, Markdown "#", LaTeX \section)
         marked = parse_heading(paragraph)
         mark_level: int | None = None
@@ -1097,6 +1131,11 @@ def build_chunks(
                 in_order = chapter_no <= first <= chapter_no + 3
             else:
                 in_order = chapter_no <= first <= chapter_no + 3
+            plain_number = not re.match(r"^(?:第|Chapter\b)", tighten_heading(paragraph), re.I)
+            if in_order and plain_number and current_type == "references" and index > last_references:
+                # Inside the last reference list a numbered line is an entry or a list item unless it looks exactly like
+                # the next chapter. A thesis with a list per chapter has more lists ahead and is not restricted.
+                in_order = chapter_no is not None and first == chapter_no + 1 and not REFERENCE_ITEM_RE.search(paragraph)
             front = chapter is None or bool(re.fullmatch(r"摘要|中文摘要|英文摘要|Abstract", re.sub(r"\s+", "", chapter), re.I))
             if not in_order:
                 level = None
@@ -1552,9 +1591,11 @@ def find_generation_residue(paragraphs: list[str], source_format: str = "") -> l
     return found
 
 
-def structure_warnings(chunks: list[dict[str, Any]], extraction: dict[str, Any] | None = None) -> list[dict[str, str]]:
+def structure_warnings(chunks: list[dict[str, Any]], extraction: dict[str, Any] | None = None, unclosed: list[str] | None = None) -> list[dict[str, str]]:
     """Signs that headings were not recognised, so chapter figures in the report may be wrong."""
     warnings: list[dict[str, str]] = []
+    if not chunks:
+        warnings.append({"code": "no_body_text", "message": "没有读到可检测的正文（文件为空、正文在图片或文本框里，或全部被当作封面/目录/参考文献跳过）。请看 skipped 列表。/ No body text was found; see the skipped list."})
     total = sum(int(chunk.get("charCount") or 0) for chunk in chunks) or 1
     titles = [str(chunk.get("chapterTitle") or "") for chunk in chunks]
     front = re.compile(r"^(?:摘\s*要|中文摘要|英文摘要|Abstract)$", re.I)
@@ -1570,6 +1611,8 @@ def structure_warnings(chunks: list[dict[str, Any]], extraction: dict[str, Any] 
         top, count = max(((title, titles.count(title)) for title in set(titles)), key=lambda item: item[1])
         if count >= 0.8 * len(chunks):
             warnings.append({"code": "single_chapter", "message": f"{count}/{len(chunks)} 段都归在“{top or '（无标题）'}”下，章节可能没有识别全。/ Most chunks fall under one heading: chapters were probably missed."})
+    if unclosed:
+        warnings.append({"code": "latex_unclosed_environment", "message": f"LaTeX 环境 {'、'.join(unclosed)} 没有找到对应的 \\end，其后的文字可能没有读全，请核对字数。/ No \\end found for: {', '.join(unclosed)}; text after it may be missing."})
     removed = int((extraction or {}).get("lineNumbersRemoved") or 0)
     if removed:
         warnings.append({"code": "line_numbers_removed", "message": f"PDF 每行带行号，已去掉 {removed} 个行号。/ Removed {removed} margin line numbers from the PDF."})
@@ -1631,7 +1674,7 @@ def scan_docx(
         ],
         "internalRepetition": find_internal_repetition(chunk_dicts),
         "generationResidue": find_generation_residue(normalize_paragraphs(text), path.suffix.lower().lstrip(".")),
-        "structureWarnings": structure_warnings(chunk_dicts, metadata.get("extraction")),
+        "structureWarnings": structure_warnings(chunk_dicts, metadata.get("extraction"), metadata.get("unclosedEnvironments")),
     }
     if recheck is not None:
         data["recheck"] = {
@@ -3269,7 +3312,9 @@ def command_report(args: argparse.Namespace) -> int:
         return 2
     for warning in output.get("judgmentWarnings") or []:
         print(f"AI-check judgment warning ({warning['kind']}): {warning['message']}", file=sys.stderr)
-    print(json.dumps(output, ensure_ascii=False, indent=2))
+    # chunkValues (one entry per chunk, only read by a later --previous run) stays in the summary file.
+    brief = {key: value for key, value in output.items() if key != "chunkValues"}
+    print(json.dumps(brief, ensure_ascii=False, indent=2))
     return 0
 
 

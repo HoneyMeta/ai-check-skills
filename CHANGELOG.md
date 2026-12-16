@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.8.0 (2026-12-15)
+
+Text that was silently lost or silently judged in LaTeX sources and PDFs. On 20 open-access papers, each scanned as
+LaTeX and as PDF, 0.7 read 7 of the 40 wrongly; all 7 are right now. The chunks of 64 local documents that already
+worked (48 Word files, 12 PDFs, 4 others) are unchanged.
+
+- LaTeX: `\\[4pt]` (a line break with a length) was taken for the start of display math, and everything up to the next
+  `\]` was deleted, often with the sections after it (one paper: 19,261 → 34,015 characters). A heading's title ends
+  at its own brace: `\section{X}\label{y}` no longer gives "Xy", and the sentence after `\paragraph{Setup.}` stays
+  in the text. Words after `\end{equation}` on the same line are kept. A figure, table or math environment that is
+  never closed stops at the next `\section` and gives the structure warning `latex_unclosed_environment`.
+- LaTeX appendix: what follows `\appendix`, `\bibliography` or `\printbibliography` used to be dropped without a word.
+  It is now listed under `skipped` as appendix, and `--include-appendix` judges it. In a thesis with one
+  `\printbibliography` per chapter everything after the first one is in that entry: use `--include-appendix` there.
+- PDF, TXT and unstyled Word: "8 References", "5 Acknowledgements", "VI. REFERENCES" and "七、参考文献" are recognised with their
+  number, so the reference list is not judged as body text (one PDF: 87,380 → 50,519 characters; its LaTeX source has
+  47,800). Inside the last reference list a numbered line opens a chapter only when it is the next chapter number and
+  has no comma, colon or year. Theses with a reference list per chapter keep the old rule. A short list item that
+  carries exactly the next chapter number can still open a chapter; the chapter list in the report shows it.
+- The AI rate of papers that had these problems changes, mostly because reference lists are no longer judged. A
+  re-check with `--previous` carries over every unchanged chunk and lists the recovered ones under `changedChunkIds`.
+- Document titles from LaTeX no longer keep layout commands (`\vspace`, `\raisebox`, `center`, icons); `\icmltitle` is read.
+- Structure warning `no_body_text` when a file has nothing to judge (text in pictures or text boxes, an empty file).
+- `report` prints its summary without `chunkValues` (one entry per chunk, up to 70,000 characters for a long thesis);
+  the summary file still has it.
+
 ## 0.7.0 (2026-12-13)
 
 - Headings in unstyled text (TXT, PDF, Word without heading styles): `第 1 章` with spaces is normalised;

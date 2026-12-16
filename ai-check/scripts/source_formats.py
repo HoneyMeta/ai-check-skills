@@ -138,6 +138,48 @@ LATEX_HEADING_RE = re.compile(
 LATEX_LEVELS = {"part": 1, "chapter": 1, "section": 2, "subsection": 3, "subsubsection": 4, "paragraph": 5}
 LATEX_COMMAND_ONLY_RE = re.compile(r"^\s*(?:\\[A-Za-z@]+\*?(?:\[[^\]]*\])*(?:\{[^{}]*\})*\s*)+$")
 LATEX_STOP_RE = re.compile(r"\\(?:bibliography|printbibliography|appendix)\b")
+LATEX_HEADING_START_RE = re.compile(
+    r"^\s*\\(part|chapter|section|subsection|subsubsection|paragraph)\*?\s*(?:\[[^\]]*\])?\s*\{"
+)
+LATEX_LABEL_RE = re.compile(r"\\label\s*\{[^{}]*\}")
+# Environments that cannot contain a \section: one still open at a heading line was never closed in the text we saw.
+LATEX_FLOAT_ENVS = frozenset((
+    "figure", "table", "equation", "align", "gather", "multline", "eqnarray", "displaymath", "math",
+    "tabular", "tabularx", "longtable", "algorithm", "algorithmic", "tikzpicture",
+))
+
+
+def _latex_heading(line: str) -> tuple[str, str, str] | None:
+    """``(command, title, rest of the line)``; the title ends at its own closing brace, labels are dropped."""
+    found = LATEX_HEADING_START_RE.match(line)
+    if found:
+        depth, index = 1, found.end()
+        while index < len(line):
+            char = line[index]
+            if char == "\\":
+                index += 2
+                continue
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    title = LATEX_LABEL_RE.sub("", line[found.end():index])
+                    return found.group(1), title, LATEX_LABEL_RE.sub("", line[index + 1:]).strip()
+            index += 1
+    old = LATEX_HEADING_RE.match(line)  # title braces not closed on this line: previous behaviour
+    return (old.group(1), old.group(2), old.group(3)) if old else None
+
+
+def _latex_title(raw: str) -> str:
+    """Heading text: commands dropped, "\\&" unescaped, inline math kept as typed ("Variance of $\\hat\\Delta$")."""
+    out = []
+    for piece in re.split(r"(\$[^$]*\$)", re.sub(r"\\([&%_#])", r"\1", raw)):
+        if piece.startswith("$"):
+            out.append(piece)
+        elif piece:
+            out.append((" " if piece[0].isspace() else "") + _plain_latex(piece) + (" " if piece[-1].isspace() else ""))
+    return re.sub(r"\s+", " ", "".join(out)).strip()
 
 
 def _strip_latex_comments(text: str) -> str:
@@ -161,6 +203,10 @@ def _braced(text: str, command: str) -> str:
 
 def _plain_latex(value: str) -> str:
     value = re.sub(r"\\(?:thanks|footnote)\s*\{[^{}]*\}", "", value)
+    # layout commands whose arguments are not words: \begin{center}, \vspace{-10mm}, \raisebox{-0.2em}[0pt][0pt]{\includegraphics{icon}}
+    value = re.sub(r"\\includegraphics\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}", "", value)
+    value = re.sub(r"\\(?:begin|end|[vh]space\*?|label|raisebox|fontsize|color|textcolor)\s*\{[^{}]*\}(?:\s*\[[^\]]*\])*", "", value)
+    value = re.sub(r"\\[,;:!]", " ", value)
     value = re.sub(r"\\\\|\\and\b", " ", value)
     value = re.sub(r"\\[A-Za-z]+\*?\s*(?:\[[^\]]*\])?", "", value)
     return re.sub(r"\s+", " ", value.replace("{", "").replace("}", "")).strip()
@@ -311,7 +357,7 @@ def read_latex_text(path: Path) -> tuple[str, dict[str, str]]:
     files: list[Path] = []
     raw = expand_latex_includes(path, missing=missing, files=files)
     metadata = {
-        "title": _plain_latex(_braced(raw, "title")),
+        "title": _plain_latex(_braced(raw, "title") or _braced(raw, "icmltitle")),
         "author": _plain_latex(_braced(raw, "author")),
         "subject": "",
     }
@@ -322,29 +368,60 @@ def read_latex_text(path: Path) -> tuple[str, dict[str, str]]:
     if end >= 0:
         raw = raw[:end]
     # Display math never carries prose worth judging.
-    raw = re.sub(r"\\\[.*?\\\]", "\n", raw, flags=re.S)
+    # "\\[4pt]" (line break with an optional length) is not the start of display math.
+    raw = re.sub(r"(?<!\\)((?:\\\\)*)\\\[.*?\\\]", r"\1\n", raw, flags=re.S)
     raw = re.sub(r"\$\$.*?\$\$", "\n", raw, flags=re.S)
 
     paragraphs: list[str] = []
     buffer: list[str] = []
     skip_depth: list[str] = []
+    unclosed: list[str] = []
+    levels_seen: list[int] = []
+    appendix = {"pending": False, "open": False, "level": 0}
+
+    def open_appendix() -> None:
+        # \appendix or the bibliography was passed: what follows is appendix (listed as skipped, judged with --include-appendix).
+        if appendix["pending"]:
+            repeated = [level for level in set(levels_seen) if levels_seen.count(level) >= 2]
+            appendix.update(pending=False, open=True, level=min(repeated) if repeated else min(levels_seen or [2]))
+            sample = "".join(paragraphs[-20:])
+            chinese = len(re.findall(r"[\u4e00-\u9fff]", sample)) > 0.2 * len(sample)
+            paragraphs.append(heading_mark(appendix["level"]) + ("附录" if chinese else "Appendix"))
+
+    def heading_level(command: str) -> int:
+        level = LATEX_LEVELS[command]
+        open_appendix()
+        if appendix["open"]:
+            return max(level, appendix["level"]) + 1  # appendix sections sit under the "Appendix" heading
+        levels_seen.append(level)
+        return level
 
     def flush() -> None:
         if buffer:
             joined = _join_wrapped(buffer)
             if joined and not LATEX_COMMAND_ONLY_RE.match(joined):
+                open_appendix()
                 paragraphs.append(joined)
             buffer.clear()
 
     skip_env_re = re.compile(r"\\begin\{(" + "|".join(LATEX_SKIP_ENVS) + r")\*?\}")
     for line in raw.splitlines():
         if skip_depth:
-            if re.search(r"\\end\{" + re.escape(skip_depth[-1]) + r"\*?\}", line):
+            closing = re.search(r"\\end\{" + re.escape(skip_depth[-1]) + r"\*?\}", line)
+            if closing:
                 skip_depth.pop()
-            continue
+                line = line[closing.end():]  # "\end{equation} where x is ..." keeps its words
+                if skip_depth or not line.strip() or LATEX_COMMAND_ONLY_RE.match(line) or re.match(r"^\s*[.,;:]?\s*$", line):
+                    continue
+            elif skip_depth[-1] in LATEX_FLOAT_ENVS and LATEX_HEADING_START_RE.match(line):
+                unclosed.append(skip_depth[-1])  # never closed in the text we saw; do not swallow the next sections
+                skip_depth.clear()
+            else:
+                continue
         if LATEX_STOP_RE.search(line):
             flush()
-            break
+            appendix["pending"] = not appendix["open"]
+            continue
         skip = skip_env_re.search(line)
         if skip:
             flush()
@@ -362,14 +439,14 @@ def read_latex_text(path: Path) -> tuple[str, dict[str, str]]:
             buffer.append(line.split("\\end{abstract}", 1)[0])
             flush()
             continue
-        heading = LATEX_HEADING_RE.match(line)
+        heading = _latex_heading(line)
         if heading:
             flush()
-            title = _plain_latex(heading.group(2))
+            title = _latex_title(heading[1])
             if title:
-                paragraphs.append(heading_mark(LATEX_LEVELS[heading.group(1)]) + title)
-            if heading.group(3).strip():
-                buffer.append(heading.group(3))
+                paragraphs.append(heading_mark(heading_level(heading[0])) + title)
+            if heading[2] and not LATEX_COMMAND_ONLY_RE.match(heading[2]):
+                buffer.append(heading[2])
             continue
         if re.match(r"^\s*\\item\b", line):
             flush()
@@ -385,6 +462,8 @@ def read_latex_text(path: Path) -> tuple[str, dict[str, str]]:
         metadata["includedFiles"] = [_relative_label(item, root) for item in files[1:]]
     if missing:
         metadata["missingIncludes"] = sorted(set(missing))
+    if unclosed or skip_depth:
+        metadata["unclosedEnvironments"] = sorted(set(unclosed + skip_depth))
     return "\n".join(paragraphs), metadata
 
 

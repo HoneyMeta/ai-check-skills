@@ -40,15 +40,19 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
    (abstract, introduction, related-work, methods, results, discussion, conclusion, other) and
    `textHash`. In unstyled text (TXT, PDF, a Word file without heading styles) a numbered line counts as a
    heading only when it continues the numbering; `2.1 …` without a chapter-2 heading gives
-   `第 2 章（未识别到章标题）`, and a keywords line ends the abstract. Read `structureWarnings` (no headings,
+   `第 2 章（未识别到章标题）`, and a keywords line ends the abstract. Numbered `8 References` and
+   `5 Acknowledgements` headings are recognised; inside the last reference list only the next chapter number
+   reopens the body. Read `structureWarnings` (no headings,
    inferred chapters, an abstract that is too long, one chapter holding almost everything, PDF line numbers
-   removed) and tell the user: the chapter figures depend on it, and the Word/LaTeX source with heading
+   removed, `latex_unclosed_environment`, `no_body_text`) and tell the user: the chapter figures depend on it, and the Word/LaTeX source with heading
    styles is the fix. Code blocks, tables, figures, display math, references, the table of contents, fund/author
    lines (基金项目、作者简介、分类号、DOI), keywords and the back matter (appendix, originality
    declaration and authorization, publications during study, acknowledgements, symbol and figure lists)
    are skipped; `skipped` lists each kind with paragraph and character counts and a sample. Tell the
    user what was skipped when it is large or surprising.
-   Options: `--include-tables` (DOCX table text), `--include-appendix` (judge the appendix too),
+   Options: `--include-tables` (DOCX table text), `--include-appendix` (judge the appendix too;
+   in LaTeX that is everything after `\appendix` or the bibliography command, so a thesis with one
+   bibliography per chapter needs it),
    `--only-section 第三章` / `--exclude-section 1.4` (repeatable; matches any part of the section path).
    PDF: only PDFs with a text layer (exported from Word/LaTeX) work; scanned PDFs are refused (no OCR).
    Running headers, footers, page numbers and margin line numbers (submission manuscripts) are removed,
@@ -95,6 +99,7 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
    for a per-chapter limit): the report adds `达标差距与优先修改清单` and the summary has `target`
    (gap, chapters over the limit) and `revisionPlan` (chunks to revise first, by flagged characters ×
    value, with the estimated rate after each). It is an estimate on this tool's values only.
+   The printed summary leaves out `chunkValues`; the file at `summaryPath` has it.
    Read `judgmentWarnings` in the output (also printed to stderr): a high value without reasons or with
    strong evidence and no risk signal, verdicts that contradict values, or nearly identical values for
    every chunk. Re-judge those chunks and run `report` again before showing the report.

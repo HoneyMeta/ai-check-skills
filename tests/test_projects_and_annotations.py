@@ -52,7 +52,7 @@ def make_latex_project(root: Path) -> Path:
     write(root / "chapters" / "sub" / "detail.tex", "\\section{研究现状}\n传统方法依赖人工设计的特征描述符和浅层分类器。\n")
     write(root / "chapters" / "method.tex", f"\\chapter{{方法}}\n{METHOD}\n\n{SHARED}\n\\input{{figures/plot.tikz}}\n")
     write(root / "figures" / "plot.tikz", "\\draw (0,0) -- (1,1); 这不是正文，也不应该被读取。\n")
-    write(root / "appendix.tex", "\\chapter{附录}\n附录正文不参与检测。\n")
+    write(root / "appendix.tex", "\\chapter{附录}\n附录正文默认不参与检测，这里补充实验数据的预处理步骤与参数设置，供读者复现实验结果时参考。\n")
     return write(
         root / "main.tex",
         "\\documentclass{ctexbook}\n\\input{preamble}\n\\title{水声目标识别研究}\n\\begin{document}\n\\maketitle\n"
@@ -71,13 +71,17 @@ def test_latex_scan_follows_input_and_include_in_reading_order(tmp_path):
     text, meta = source_formats.read_latex_text(main)
     assert text.index("扮演着") < text.index("人工设计") < text.index("ShipsEar")
     assert "这不是正文" not in text, "non-.tex inputs must not be read"
-    assert "附录正文" not in text, "reading still stops at \\appendix"
     assert meta["includedFiles"] == ["preamble.tex", "chapters/intro.tex", "chapters/sub/detail.tex", "chapters/method.tex", "appendix.tex"]
     assert meta["missingIncludes"] == ["chapters/missing"]
     scan = ai_check.scan_docx(main)
     assert scan["includedFiles"][1] == "chapters/intro.tex"
     titles = {chunk["sectionTitle"] for chunk in scan["chunks"]}
     assert {"绪论", "方法"} <= titles
+    # the appendix is read, listed as skipped, and judged only on request
+    assert not any("附录正文" in chunk["text"] for chunk in scan["chunks"])
+    assert "appendix" in {entry["kind"] for entry in scan["skipped"]}
+    assert "附录" in text and "Appendix" not in text
+    assert any("附录正文" in chunk["text"] for chunk in ai_check.scan_docx(main, include_appendix=True)["chunks"])
 
 
 def test_latex_include_cycles_and_subfiles(tmp_path):
