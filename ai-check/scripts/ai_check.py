@@ -17,6 +17,7 @@ import math
 import os
 import re
 import sys
+import unicodedata
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -2380,177 +2381,438 @@ def plan_rows(summary: dict[str, Any]) -> list[tuple[str, str, str, str, str]]:
     ]
 
 
+# --------------------------------------------------------------------------- report model (shared by HTML and PDF)
+RISK_TIERS = (  # (lowest AIGC value, key, label, ink, tint, bar height share in the position strip)
+    (0.75, "high", "高风险", "#C92A2A", "#FFF0F0", 1.0),
+    (0.45, "medium", "中风险", "#D9730D", "#FFF4E6", 0.66),
+    (REPORT_MIN_VALUE, "low", "低风险", "#2F9E44", "#EBF7EE", 0.36),
+)
+CLEAR_TIER = ("clear", "未标出", "#ADB5BD", "#F1F3F5", 0.10)
+UNJUDGED_TIER = ("none", "未判断", "#ADB5BD", "#FFFFFF", 1.0)
+REPORT_INK = "#1F2933"
+REPORT_MUTED = "#6B7280"
+REPORT_LINE = "#E3E7ED"
+REPORT_SOFT = "#F6F7F9"
+REPORT_ACCENT = "#24406B"
+REPORT_OK = "#2F9E44"
+REPORT_BAD = "#C92A2A"
+STRIP_MERGE_ABOVE = 160  # with more chunks than this, neighbours of the same tier are drawn as one block
+RATE_EXPLANATION = ("AI率 = 各疑似片段的字数 × AIGC值，求和后除以全文字数；疑似AI率 = AIGC 值 ≥0.30 的片段字数 ÷ 全文字数。"
+                    "均为参考值，不等同于知网、维普、Turnitin 等平台的检测结果。")
+
+
+def risk_of(value: float) -> tuple[str, str, str, str]:
+    """(key, label, ink, tint) of a flagged value (AIGC value >= 0.30)."""
+    for floor, key, label, ink, tint, _share in RISK_TIERS:
+        if value >= floor:
+            return key, label, ink, tint
+    key, label, ink, tint, _share = CLEAR_TIER
+    return key, label, ink, tint
+
+
+def strip_tier(value: float | None) -> tuple[str, str, str, str, float]:
+    if value is None:
+        return UNJUDGED_TIER
+    for floor, key, label, ink, tint, share in RISK_TIERS:
+        if value >= floor:
+            return key, label, ink, tint, share
+    return CLEAR_TIER
+
+
+def label_units(text: str) -> float:
+    """Rough width of a label in font-size units: CJK and full-width characters 1, others about 0.56."""
+    return sum(1.0 if unicodedata.east_asian_width(ch) in "WF" else 0.56 for ch in text)
+
+
+def position_strip(scan: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any]:
+    """The detected text from left to right: one block per chunk (width by characters), chapter starts.
+
+    Uses every detectable chunk of the scan, not only the flagged rows, so positions stay true."""
+    values = {str(item.get("chunkId")): item.get("aigcValue") for item in summary.get("chunkValues") or []}
+    chunks = [chunk for chunk in scan.get("chunks", []) if is_detectable(chunk.get("sectionType"))]
+    sizes = [max(1, int(chunk.get("charCount") or count_chars(str(chunk.get("text") or "")))) for chunk in chunks]
+    total = float(sum(sizes)) or 1.0
+    blocks: list[dict[str, Any]] = []
+    marks: list[dict[str, Any]] = []
+    offset = 0.0
+    last_chapter = None
+    for chunk, size in zip(chunks, sizes):
+        chunk_id = str(chunk.get("chunkId") or "")
+        raw = values.get(chunk_id)
+        value = None if raw is None else max(0.0, min(1.0, float(raw)))
+        key = strip_tier(value)[0]
+        chapter = chapter_label(chunk)
+        if chapter != last_chapter:
+            marks.append({"start": offset / total, "label": chapter, "index": len(marks) + 1})
+            last_chapter = chapter
+        block = {"start": offset / total, "width": size / total, "risk": key, "value": value, "chunkIds": [chunk_id], "chapter": chapter}
+        if (len(chunks) > STRIP_MERGE_ABOVE and blocks and blocks[-1]["risk"] == key
+                and blocks[-1]["chapter"] == chapter):
+            blocks[-1]["width"] += block["width"]
+            blocks[-1]["chunkIds"].append(chunk_id)
+            if value is not None:
+                blocks[-1]["value"] = max(blocks[-1]["value"] or 0.0, value)
+        else:
+            blocks.append(block)
+        offset += size
+    return {"blocks": blocks, "marks": marks, "chunks": len(chunks)}
+
+
+def mark_labels(marks: list[dict[str, Any]], width: float, font_size: float, measure=None) -> list[str]:
+    """Chapter label to print after each mark: the full name, else a shortened name, else its number."""
+    measure = measure or (lambda text: label_units(text) * font_size)
+    labels = []
+    for index, mark in enumerate(marks):
+        room = ((marks[index + 1]["start"] if index + 1 < len(marks) else 1.0) - mark["start"]) * width - font_size * 0.7
+        label = str(mark["label"])
+        if measure(label) > room:
+            short = label
+            while len(short) > 2 and measure(short + "…") > room:
+                short = short[:-1]
+            label = short + "…" if len(short) >= 4 and measure(short + "…") <= room else str(mark["index"])
+            if measure(label) > room:
+                label = ""
+        labels.append(label)
+    return labels
+
+
+def report_headline(summary: dict[str, Any], rows: list[dict[str, Any]]) -> str:
+    """One sentence built from the numbers (never written by the model); counts the same fragments as the table."""
+    count = int(summary.get("fragmentCount") or 0)
+    if count == 0:
+        return "没有 AIGC 值在 0.30 以上的片段，未标出疑似 AI 写作的内容。"
+    tiers = {"high": 0, "medium": 0, "low": 0}
+    for row in rows:
+        tiers[risk_of(max(0.0, min(1.0, row["result"].aigcValue)))[0]] += 1
+    parts = [f"高风险 {tiers['high']} 个", f"中风险 {tiers['medium']} 个", f"低风险 {tiers['low']} 个"]
+    sentence = f"共标出 {count} 个疑似片段（{'、'.join(part for part in parts if not part.endswith(' 0 个'))}）"
+    sections = [item for item in summary.get("sectionBreakdown") or [] if item.get("fragments")]
+    weights = [(float(item["aiRate"]) * int(item["chars"]), str(item["section"])) for item in sections]
+    total = sum(weight for weight, _name in weights)
+    if total > 0 and len(weights) > 1:
+        weights.sort(key=lambda pair: -pair[0])
+        first, second = weights[0], weights[1]
+        if first[0] >= total * 0.5:
+            sentence += f"，主要集中在{first[1]}"
+        elif first[0] + second[0] >= total * 0.5 and second[0] >= total * 0.2:
+            sentence += f"，主要集中在{first[1]}和{second[1]}"
+        elif first[0] >= total * 0.3:
+            sentence += f"，{first[1]}贡献最多"
+    return sentence + "。"
+
+
+def target_status(summary: dict[str, Any]) -> tuple[str, str]:
+    """(short line under the big number, colour of the big number). Ink only, unless a target was given."""
+    info = summary.get("target") or {}
+    if info.get("overall") is None:
+        return "", REPORT_INK
+    goal = percent(float(info["overall"]))
+    if info.get("overallMet"):
+        return f"目标 ≤{goal}，已达标", REPORT_OK
+    gap = round(float(info.get("excessRate") or 0) * 1000) / 10
+    return f"目标 ≤{goal}，还差 {gap:.1f} 个百分点", REPORT_BAD
+
+
+def passage_where(chunk: dict[str, Any]) -> str:
+    chapter, section = str(chunk.get("chapterTitle") or "").strip(), str(chunk.get("sectionTitle") or "").strip()
+    if not section or section == chapter:
+        return chapter
+    return f"{chapter} · {section}" if chapter else section
+
+
+def report_author(scan: dict[str, Any]) -> str:
+    author = str(scan.get("author") or "").strip()
+    return "" if author.lower() in ("unknown", "none", "null", "-", "未知") else author
+
+
+def html_section(title: str, body: str, note: str = "", anchor: str = "") -> str:
+    small = f" <small>{html.escape(note)}</small>" if note else ""
+    ident = f' id="{anchor}"' if anchor else ""
+    return f'<section class="block"{ident}>\n  <h2>{html.escape(title)}{small}</h2>\n{body}\n</section>'
+
+
+def html_rate_bar(value: float) -> str:
+    key, _label, ink, _tint = risk_of(value)
+    width = max(1.5, min(100.0, value * 100))
+    return (f'<div class="ratebar"><span class="track"><span class="fill {key}" style="width:{width:.1f}%"></span></span>'
+            f'<b style="color:{ink}">{percent(value)}</b></div>')
+
+
+def html_strip(scan: dict[str, Any], summary: dict[str, Any], linked: set[str]) -> str:
+    """Inline SVG: the detected text left to right, one block per chunk; bar height and colour follow the risk tier.
+
+    A block whose chunk has rows in the passages table links to the first of them (plain anchors, no script)."""
+    strip = position_strip(scan, summary)
+    width, top, height, font = 816.0, 4.0, 34.0, 11.5
+    base = top + height
+    parts = [f'<line x1="0" y1="{base}" x2="{width:.0f}" y2="{base}" stroke="#DEE2E6" stroke-width="1"/>']
+    for block in strip["blocks"]:
+        key, label, ink, _tint, share = strip_tier(block["value"])
+        x, w = block["start"] * width, max(1.0, block["width"] * width - (0 if len(strip["blocks"]) > 120 else 1.5))
+        bar = max(2.0, height * share)
+        value = "未判断" if block["value"] is None else f"AIGC值 {block['value']:.2f}"
+        tip = f'<title>{html.escape(block["chapter"])} · {label} · {value}</title>'
+        if key == "none":
+            rect = (f'<rect x="{x + 0.5:.1f}" y="{top + 0.5}" width="{max(0.5, w - 1):.1f}" height="{height - 1}" fill="#fff" '
+                    f'stroke="{ink}" stroke-width="1" stroke-dasharray="3 2">{tip}</rect>')
+        else:
+            rect = f'<rect x="{x:.1f}" y="{base - bar:.1f}" width="{w:.1f}" height="{bar:.1f}" fill="{ink}">{tip}</rect>'
+        target = next((chunk_id for chunk_id in block["chunkIds"] if chunk_id in linked), "")
+        parts.append(f'<a href="#{html.escape(target)}">{rect}</a>' if target else rect)
+    labels = mark_labels(strip["marks"], width, font)
+    for mark, label in zip(strip["marks"], labels):
+        x = mark["start"] * width
+        parts.append(f'<line x1="{x:.1f}" y1="{base}" x2="{x:.1f}" y2="{base + 8}" stroke="#868E96" stroke-width="1"/>')
+        if label:
+            parts.append(f'<text x="{x + 4:.1f}" y="{base + 18}" font-size="{font}" fill="#495057">{html.escape(label)}</text>')
+    if not strip["blocks"]:
+        parts.append(f'<text x="0" y="{top + 20}" font-size="12" fill="#6B7280">没有可检测的正文。</text>')
+    svg = (f'<svg class="strip" viewBox="0 0 {width:.0f} 62" role="img" aria-label="疑似片段在全文中的位置">'
+           + "".join(parts) + "</svg>")
+    legend = "".join(f'<span><i class="dot {key}"></i>{label}</span>' for _floor, key, label, _ink, _tint, _share in RISK_TIERS)
+    legend += '<span><i class="dot clear"></i>未标出</span>'
+    if any(block["risk"] == "none" for block in strip["blocks"]):
+        legend += '<span><i class="dot none"></i>未判断</span>'
+    return (f"  <div class=\"strip-wrap\">{svg}</div>\n"
+            f'  <div class="legend">{legend}<span class="hint">从左到右是全文正文，宽度按字数，越高越可疑；不含参考文献、致谢等未检测内容</span></div>')
+
+
+def html_table(header: list[tuple[str, str]], body_rows: list[str], cls: str = "grid") -> str:
+    head = "".join(('<th style="width:%s">' % width if width else "<th>") + html.escape(text) + "</th>" for text, width in header)
+    return f'  <table class="{cls}"><thead><tr>{head}</tr></thead><tbody>\n' + "\n".join(body_rows) + "\n  </tbody></table>"
+
+
 def html_extra_sections(summary: dict[str, Any]) -> str:
     parts: list[str] = []
     residue = summary.get("generationResidue") or []
     if residue:
-        body = "\n".join(f"<tr><td>{html.escape(str(item['label']))}</td><td>{html.escape(str(item['text']))}</td></tr>" for item in residue)
-        parts.append(
-            f'  <div class="section-title">{RESIDUE_TITLE}（{len(residue)} 处）</div>\n'
-            f'  <p class="reason">{html.escape(RESIDUE_NOTE)}</p>\n'
-            '  <table class="mini"><thead><tr><th style="width:22%">类型</th><th>原文</th></tr></thead>'
-            f"<tbody>{body}</tbody></table>"
-        )
+        body = [f"<tr><td><span class=\"tag high\">{html.escape(str(item['label']))}</span></td><td>{html.escape(str(item['text']))}</td></tr>" for item in residue]
+        parts.append(html_section(f"{RESIDUE_TITLE}（{len(residue)} 处）", f'  <p class="lead warn">{html.escape(RESIDUE_NOTE)}</p>\n' + html_table([("类型", "22%"), ("原文", "")], body)))
     if summary.get("target"):
-        body = "\n".join(
-            f"<tr><td>{number}</td><td>{html.escape(where)}<div class=\"reason\">{html.escape(excerpt)}</div></td><td class=\"num\">{value}</td><td class=\"num\">{after}</td></tr>"
+        body = [
+            f'<tr><td class="num">{number}</td><td>{html.escape(where)}<div class="minor">{html.escape(excerpt)}</div></td>'
+            f'<td class="num"><b style="color:{risk_of(float(value))[2]}">{value}</b></td><td class="num">{after}</td></tr>'
             for number, where, excerpt, value, after in plan_rows(summary)
-        )
-        table = (
-            '  <table class="mini"><thead><tr><th style="width:8%">顺序</th><th>片段</th><th style="width:14%">AIGC值</th><th style="width:20%">改后全文（估算）</th></tr></thead>'
-            f"<tbody>{body}</tbody></table>\n"
-            if body
-            else ""
-        )
-        parts.append(
-            f'  <div class="section-title">{TARGET_TITLE}</div>\n'
-            f'  <p>{html.escape(target_headline(summary))}</p>\n'
-            f"{table}"
-            f'  <p class="reason">{html.escape(summary["target"]["note"])}</p>'
-        )
+        ]
+        table = html_table([("顺序", "8%"), ("片段", ""), ("AIGC值", "12%"), ("改后全文（估算）", "18%")], body) + "\n" if body else ""
+        parts.append(html_section(TARGET_TITLE, f'  <p class="lead">{html.escape(target_headline(summary))}</p>\n{table}  <p class="note">{html.escape(summary["target"]["note"])}</p>'))
     delta = summary.get("delta")
     if delta:
-        body = "\n".join(f"<tr><td>{html.escape(chapter)}</td><td class=\"num\">{before}</td><td class=\"num\">{after}</td></tr>" for chapter, before, after in delta_rows(delta))
-        parts.append(
-            '  <div class="section-title">与上次自查对比</div>\n'
-            f'  <p>{html.escape(delta_headline(delta))}</p>\n'
-            '  <table class="mini"><thead><tr><th>章节</th><th>上次</th><th>本次</th></tr></thead>'
-            f"<tbody>{body}</tbody></table>\n"
-            f'  <p class="reason">{html.escape(delta["note"])}</p>'
-        )
+        body = [f"<tr><td>{html.escape(chapter)}</td><td class=\"num\">{before}</td><td class=\"num\">{after}</td></tr>" for chapter, before, after in delta_rows(delta)]
+        parts.append(html_section("与上次自查对比", f'  <p class="lead">{html.escape(delta_headline(delta))}</p>\n'
+                                  + (html_table([("章节", ""), ("上次", "18%"), ("本次", "18%")], body) + "\n" if body else "")
+                                  + f'  <p class="note">{html.escape(delta["note"])}</p>'))
     sections = summary.get("sectionBreakdown") or []
     if sections:
-        body = "\n".join(
+        body = [
             ('<tr class="sub">' if sub else "<tr>")
-            + f"<td>{html.escape(label)}</td><td>{item['chars']}</td><td>{item['suspiciousChars']}</td>"
-            + f"<td class=\"num\">{percent(item['aiRate'])}</td></tr>"
+            + f'<td>{html.escape(label.replace("└ ", ""))}</td><td class="num">{item["chars"]}</td><td class="num">{item["suspiciousChars"]}</td>'
+            + f"<td>{html_rate_bar(float(item['aiRate']))}</td></tr>"
             for label, item, sub in breakdown_rows(sections)
-        )
-        parts.append(
-            '  <div class="section-title">章节分布（按对全文 AI 率的贡献排序）</div>\n'
-            '  <table class="mini"><thead><tr><th>章节</th><th>字数</th><th>疑似字数</th><th>章节AI率</th></tr></thead>'
-            f"<tbody>{body}</tbody></table>"
-        )
+        ]
+        parts.append(html_section("章节分布", html_table([("章节", ""), ("字数", "11%"), ("疑似字数", "12%"), ("章节AI率", "30%")], body), "按对全文 AI 率的贡献排序"))
     signals = summary.get("topSignals") or []
     if signals:
-        body = "\n".join(
-            f"<tr><td>{html.escape(str(item['signal']))}</td><td>{item['chunks']}</td><td>{html.escape(str(item.get('sample') or '-'))}</td><td>{html.escape('、'.join(item['examples']))}</td></tr>"
+        body = [
+            f"<tr><td>{html.escape(str(item['signal']))}</td><td class=\"num\">{item['chunks']}</td>"
+            + "<td>" + ('<span class="quote">' + html.escape(str(item["sample"])) + "</span>" if item.get("sample") else "-") + "</td>"
+            f"<td class=\"ids\">{html.escape('、'.join(item['examples']))}</td></tr>"
             for item in signals
-        )
-        parts.append(
-            '  <div class="section-title">高频写作模式（脚本统计，供改写参考）</div>\n'
-            '  <table class="mini"><thead><tr><th>信号</th><th>出现片段数</th><th>原文示例</th><th>示例片段</th></tr></thead>'
-            f"<tbody>{body}</tbody></table>"
-        )
+        ]
+        parts.append(html_section("高频写作模式", html_table([("信号", "30%"), ("出现片段数", "11%"), ("原文示例", ""), ("示例片段", "20%")], body), "脚本统计，供改写参考"))
     repetition = summary.get("internalRepetition") or []
     if repetition:
-        body = "\n".join(
-            f"<tr><td>{html.escape(str(item['first']['text']))}<div class=\"reason\">{html.escape(str(item['first'].get('sectionTitle') or ''))}</div></td>"
-            f"<td>{html.escape(str(item['second']['text']))}<div class=\"reason\">{html.escape(str(item['second'].get('sectionTitle') or ''))}</div></td>"
+        body = [
+            f"<tr><td>{html.escape(str(item['first']['text']))}<div class=\"minor\">{html.escape(str(item['first'].get('sectionTitle') or ''))}</div></td>"
+            f"<td>{html.escape(str(item['second']['text']))}<div class=\"minor\">{html.escape(str(item['second'].get('sectionTitle') or ''))}</div></td>"
             f"<td class=\"num\">{percent(item['similarity'])}</td></tr>"
             for item in repetition
-        )
-        parts.append(
-            f'  <div class="section-title">前后重复表述（{len(repetition)} 处，仅同文比对，不是查重结果）</div>\n'
-            '  <table class="mini"><thead><tr><th style="width:44%">首次出现</th><th style="width:44%">再次出现</th><th>相似度</th></tr></thead>'
-            f"<tbody>{body}</tbody></table>"
-        )
+        ]
+        parts.append(html_section(f"前后重复表述（{len(repetition)} 处）", html_table([("首次出现", "43%"), ("再次出现", "43%"), ("相似度", "")], body), "仅同文比对，不是查重结果"))
+    notes = []
     skipped = skipped_line(summary)
     if skipped:
-        parts.append(f'  <p class="reason">{html.escape(skipped)}</p>')
+        notes.append(f'  <p class="note">{html.escape(skipped)}</p>')
     for item in summary.get("structureWarnings") or []:
-        parts.append(f'  <p class="reason">结构提示：{html.escape(str(item.get("message") or ""))}</p>')
+        notes.append(f'  <p class="note">结构提示：{html.escape(str(item.get("message") or ""))}</p>')
+    if notes:
+        parts.append('<section class="block notes-only">\n' + "\n".join(notes) + "\n</section>")
     return "\n".join(parts)
 
 
+HTML_STYLE = """
+    :root { --ink: #1F2933; --muted: #6B7280; --line: #E3E7ED; --soft: #F6F7F9; --accent: #24406B;
+            --high: #C92A2A; --high-t: #FFF0F0; --medium: #D9730D; --medium-t: #FFF4E6; --low: #2F9E44; --low-t: #EBF7EE; }
+    * { box-sizing: border-box; }
+    html { background: #ECEFF3; }
+    body { margin: 0; color: var(--ink); font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "Helvetica Neue", Arial, sans-serif;
+           font-size: 14px; line-height: 1.7; -webkit-font-smoothing: antialiased; }
+    .page { max-width: 920px; margin: 28px auto; background: #fff; padding: 36px 52px 32px; border-radius: 2px;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, .06), 0 10px 30px rgba(15, 23, 42, .06); }
+    .eyebrow { font-size: 12px; color: var(--muted); letter-spacing: .04em; }
+    h1 { font-size: 23px; line-height: 1.4; margin: 6px 0 8px; font-weight: 650; padding-bottom: 12px; border-bottom: 2px solid var(--accent); }
+    .meta { color: var(--muted); font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 2px 18px; }
+    .meta b { color: var(--ink); font-weight: 500; }
+    .banner { margin-top: 18px; border-left: 3px solid #E8A317; background: #FFF8E6; color: #7A4B00; padding: 10px 14px; font-weight: 600; }
+    .hero { display: grid; grid-template-columns: 210px 1fr; margin-top: 22px; border: 1px solid var(--line); border-radius: 6px; }
+    .hero .score { padding: 18px 22px 16px; background: var(--soft); border-right: 1px solid var(--line); border-radius: 6px 0 0 6px; }
+    .hero .score .label { font-size: 12.5px; color: var(--muted); }
+    .hero .score .value { font-size: 48px; line-height: 1.05; font-weight: 700; letter-spacing: -.02em; margin: 8px 0 6px; font-variant-numeric: tabular-nums; }
+    .hero .score .goal { font-size: 12.5px; font-weight: 600; }
+    .hero .side { padding: 18px 24px 16px; }
+    .hero .headline { font-size: 15.5px; font-weight: 600; line-height: 1.6; margin: 0 0 10px; }
+    .kpis { display: grid; grid-template-columns: 3fr 3fr 4fr; gap: 12px; margin: 0; }
+    .kpis div { border-top: 1px solid var(--line); padding-top: 6px; }
+    .kpis dt { font-size: 12px; color: var(--muted); }
+    .kpis dd { margin: 0; font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
+    .hero .explain { margin: 10px 0 0; padding-top: 8px; border-top: 1px dashed var(--line); font-size: 12px; color: var(--muted); line-height: 1.6; }
+    .block { margin-top: 28px; }
+    .block.first { margin-top: 18px; }
+    h2 { font-size: 16px; font-weight: 650; margin: 0 0 10px; padding-bottom: 7px; border-bottom: 1px solid var(--line); display: flex; align-items: baseline; gap: 10px; }
+    h2 small { font-size: 12px; font-weight: 400; color: var(--muted); }
+    svg.strip { width: 100%; height: auto; display: block; overflow: visible; }
+    svg.strip a rect:hover { opacity: .75; }
+    .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .legend .hint { flex-basis: 100%; }
+    .dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+    .dot.high { background: var(--high); } .dot.medium { background: var(--medium); } .dot.low { background: var(--low); }
+    .dot.clear { background: #ADB5BD; height: 3px; vertical-align: 2px; } .dot.none { border: 1px dashed #ADB5BD; background: #fff; }
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    th { text-align: left; font-size: 12px; font-weight: 500; color: var(--muted); padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--soft); }
+    td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+    tr { break-inside: avoid; page-break-inside: avoid; }
+    td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    td.ids { color: var(--muted); font-size: 12px; }
+    tr.sub td { color: var(--muted); font-size: 12.5px; padding-top: 4px; padding-bottom: 4px; }
+    tr.sub td:first-child { padding-left: 28px; }
+    .ratebar { display: flex; align-items: center; gap: 10px; }
+    .ratebar .track { flex: 1; height: 6px; background: #EEF0F3; border-radius: 3px; overflow: hidden; }
+    .ratebar .fill { display: block; height: 100%; border-radius: 3px; }
+    .fill.high { background: var(--high); } .fill.medium { background: var(--medium); } .fill.low { background: var(--low); } .fill.clear { background: #ADB5BD; }
+    .ratebar b { width: 50px; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+    .minor { color: var(--muted); font-size: 12px; margin-top: 2px; }
+    .quote { color: #374151; background: #F3F4F6; padding: 1px 6px; border-radius: 3px; font-size: 12.5px; }
+    .lead { margin: 0 0 10px; }
+    .lead.warn { color: #8A3B00; }
+    .note { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
+    .notes-only { margin-top: 16px; }
+    .tag { display: inline-block; font-size: 12px; line-height: 1.5; padding: 1px 8px; border-radius: 3px; font-weight: 600; white-space: nowrap; }
+    .tag.high { color: var(--high); background: var(--high-t); } .tag.medium { color: var(--medium); background: var(--medium-t); } .tag.low { color: var(--low); background: var(--low-t); }
+    table.passages td { padding: 12px 14px; }
+    table.passages td.original { border-left: 3px solid var(--line); }
+    table.passages tr.high td.original { border-left-color: var(--high); }
+    table.passages tr.medium td.original { border-left-color: var(--medium); }
+    table.passages tr.low td.original { border-left-color: var(--low); }
+    table.passages tr:target td { background: #FFFBEA; }
+    .where { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .original-text { font-size: 14px; line-height: 1.85; }
+    .why { margin-top: 8px; font-size: 12.5px; color: #4B5563; line-height: 1.65; }
+    .why .k { color: var(--muted); margin-right: 6px; }
+    .chip { display: inline-block; font-size: 11.5px; color: #4B5563; background: #F1F3F5; border-radius: 3px; padding: 0 6px; margin: 3px 4px 0 0; }
+    td.score { text-align: center; vertical-align: middle; }
+    td.score .v { display: block; margin-top: 6px; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .closing { margin-top: 32px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+    .closing p { margin: 3px 0; }
+    a { color: var(--accent); }
+    @media (max-width: 760px) {
+      .page { margin: 0; padding: 22px 18px; box-shadow: none; }
+      .hero { grid-template-columns: 1fr; } .kpis { grid-template-columns: 1fr 1fr; } .hero .score { border-right: 0; border-bottom: 1px solid var(--line); border-radius: 6px 6px 0 0; }
+    }
+    @page { size: A4; margin: 14mm 14mm 16mm; }
+    @media print {
+      html { background: #fff; } .page { margin: 0; padding: 0; max-width: none; box-shadow: none; }
+      h2 { break-after: avoid; page-break-after: avoid; }
+      .hero, .tag, .dot, .fill, .chip, .quote, th, svg { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    }
+"""
+
+
 def render_html(scan: dict[str, Any], rows: list[dict[str, Any]], summary: dict[str, Any]) -> str:
-    detection_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    detection_time = datetime.now().strftime("%Y-%m-%d %H:%M")
     title = str(scan.get("documentTitle") or "untitled")
-    author = str(scan.get("author") or "unknown")
-    distribution = "\n".join(
-        f'<span class="dist {"high" if row["result"].aigcValue >= 0.75 else "medium" if row["result"].aigcValue >= 0.45 else "low"}" style="height:{max(8, round(12 + row["result"].aigcValue * 42))}px"></span>'
-        for row in rows
+    author = report_author(scan)
+    meta = []
+    if author:
+        meta.append(f"作者 <b>{html.escape(author)}</b>")
+    meta.append(f"检测时间 <b>{html.escape(detection_time)}</b>")
+    meta.append("检测类型 <b>AIGC 写作检测" + (f"（判断模型：{html.escape(str(summary['judge']))}）" if summary.get("judge") else "") + "</b>")
+    meta.append(f"检测字数 <b>{summary['totalChars']}</b>")
+    goal, rate_color = target_status(summary)
+    banner = coverage_banner(summary)
+    table_rows = []
+    linked: set[str] = set()
+    for row in rows:
+        result: Result = row["result"]
+        value = max(0.0, min(1.0, result.aigcValue))
+        key, label, _ink, _tint = risk_of(value)
+        chunk = row.get("chunk") or {}
+        where = passage_where(chunk)
+        chunk_id = str(chunk.get("chunkId") or "")
+        anchor = ""
+        if chunk_id and chunk_id not in linked:
+            linked.add(chunk_id)
+            anchor = f' id="{html.escape(chunk_id)}"'
+        signals = "".join(f'<span class="chip">{html.escape(signal)}</span>' for signal in result.signals if signal.strip())
+        why = []
+        if result.reason.strip():
+            why.append(f'<div><span class="k">检测原因</span>{html.escape(result.reason.strip())}</div>')
+        if signals:
+            why.append(f"<div>{signals}</div>")
+        if row.get("hits"):
+            why.append(f'<div class="minor">{html.escape(hits_text(row["hits"]))}</div>')
+        table_rows.append(
+            f'<tr class="{key}"{anchor}>\n'
+            + '  <td class="original">' + ('<div class="where">' + html.escape(where) + "</div>" if where else "")
+            + f'<div class="original-text">{html.escape(row["text"])}</div>'
+            + (f'<div class="why">{"".join(why)}</div>' if why else "")
+            + f'</td>\n  <td class="score"><span class="tag {key}">{label}</span><span class="v">AIGC值：{value:.3f}</span></td>\n</tr>'
+        )
+    passages = (html_table([("原文内容", "80%"), ("疑似AI写作率", "")], table_rows, cls="passages") if table_rows
+                else '  <p class="lead">没有 AIGC 值在 0.30 以上的片段。</p>')
+    facts = (
+        f'<div><dt>疑似AI率</dt><dd>{percent(summary["suspiciousAiRate"])}</dd></div>'
+        f'<div><dt>人写作率</dt><dd>{percent(summary["humanRate"])}</dd></div>'
+        f'<div><dt>疑似AI写作字数 / 总字数</dt><dd>{summary["suspiciousChars"]} / {summary["totalChars"]}</dd></div>'
     )
-    table_rows = "\n".join(
-        f"""<tr>
-  <td class="original">
-    <div class="original-text">{html.escape(row["text"])}</div>
-    <div class="reason">检测原因：{html.escape(report_reason(row["result"]))}</div>{hits_html(row)}
-  </td>
-  <td class="score">AIGC值：{row["result"].aigcValue:.3f}</td>
-</tr>"""
-        for row in rows
-    )
+    goal_line = f'<div class="goal" style="color:{rate_color}">{html.escape(goal)}</div>' if goal else ""
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <title>AI-check / EasyIdea 论文AI率检测报告</title>
-  <style>
-    @page {{ size: A4; margin: 18mm; }}
-    * {{ box-sizing: border-box; }}
-    body {{ margin: 0; color: #202124; font-family: "Microsoft YaHei", "SimSun", "Noto Sans CJK SC", Arial, sans-serif; font-size: 12px; line-height: 1.65; }}
-    .page-title {{ text-align: center; font-size: 22px; font-weight: 700; margin: 2mm 0 8mm; }}
-    .meta {{ display: grid; grid-template-columns: 1fr 1fr; gap: 2mm 8mm; border: 1px solid #d9d9d9; padding: 4mm 5mm; margin-bottom: 6mm; }}
-    .section-title {{ background: #f2f4f7; border-left: 4px solid #4b89dc; font-size: 15px; font-weight: 700; padding: 2mm 3mm; margin: 5mm 0 3mm; }}
-    .metrics {{ display: grid; grid-template-columns: repeat(5, 1fr); gap: 3mm; margin-bottom: 5mm; }}
-    .metric {{ border: 1px solid #dadce0; min-height: 20mm; padding: 3mm; text-align: center; }}
-    .metric strong {{ display: block; color: #d93025; font-size: 20px; line-height: 1.2; }}
-    .metric span {{ color: #5f6368; }}
-    .distribution {{ height: 22mm; border: 1px solid #dadce0; display: flex; align-items: flex-end; gap: 1px; padding: 2mm; margin-bottom: 5mm; }}
-    .dist {{ display: inline-block; width: 5px; min-width: 3px; background: #34a853; }}
-    .dist.medium {{ background: #fbbc04; }}
-    .dist.high {{ background: #ea4335; }}
-    table {{ width: 100%; border-collapse: collapse; table-layout: fixed; }}
-    tr {{ break-inside: avoid; page-break-inside: avoid; }}
-    th {{ background: #f7f7f7; font-weight: 700; }}
-    th, td {{ border: 1px solid #d9d9d9; vertical-align: top; padding: 2.2mm 2.4mm; }}
-    td.original {{ width: 76%; word-break: break-all; }}
-    .reason {{ margin-top: 1.6mm; color: #6b7280; font-size: 10.5px; line-height: 1.45; }}
-    td.score {{ width: 24%; color: #d93025; white-space: nowrap; font-weight: 700; }}
-    .notes {{ margin-top: 7mm; color: #4b5563; }}
-    table.mini {{ margin-bottom: 5mm; }}
-    table.mini td {{ word-break: break-all; }}
-    table.mini td.num {{ white-space: nowrap; color: #d93025; font-weight: 700; }}
-    .site-link {{ color: #1a73e8; text-decoration: underline; }}
-    .banner {{ border: 1px solid #f0b429; background: #fff8e1; color: #8a5a00; padding: 3mm 4mm; margin-bottom: 5mm; font-weight: 700; }}
-    tr.sub td {{ color: #5f6368; font-size: 11px; }}
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AI-check / EasyIdea 论文AI率检测报告 · {html.escape(title)}</title>
+  <style>{HTML_STYLE}  </style>
 </head>
 <body>
-  <h1 class="page-title">AI-check / EasyIdea 论文AI率检测报告</h1>
-  <section class="meta">
-    <div>检测时间：{html.escape(detection_time)}</div>
-    <div>检测文献：{html.escape(title)}</div>
-    <div>作者：{html.escape(author)}</div>
-    <div>检测类型：AIGC 写作检测{f"（判断模型：{html.escape(str(summary['judge']))}）" if summary.get("judge") else ""}</div>
-    <div>官网：<a class="site-link" href="{OFFICIAL_SITE}">{OFFICIAL_SITE}</a></div>
-    <div style="grid-column:1 / -1">检测范围：{html.escape(DETECTION_SCOPE)}</div>
+<main class="page">
+  <div class="eyebrow">AI-check / EasyIdea 论文AI率检测报告</div>
+  <h1>{html.escape(title)}</h1>
+  <div class="meta">{"".join(f"<span>{item}</span>" for item in meta)}</div>
+  {f'<div class="banner">{html.escape(banner)}</div>' if banner else ''}
+  <section class="hero">
+    <div class="score">
+      <div class="label">AI率（参考值）</div>
+      <div class="value" style="color:{rate_color}">{percent(summary["aiRate"])}</div>
+      {goal_line}
+    </div>
+    <div class="side">
+      <p class="headline">{html.escape(report_headline(summary, rows))}</p>
+      <dl class="kpis">{facts}</dl>
+      <p class="explain">{html.escape(RATE_EXPLANATION)}</p>
+    </div>
   </section>
-  <div class="section-title">检测结果</div>
-  {f'<div class="banner">{html.escape(coverage_banner(summary))}</div>' if coverage_banner(summary) else ''}
-  <section class="metrics">
-    <div class="metric"><strong>{percent(summary["aiRate"])}</strong><span>AI率</span></div>
-    <div class="metric"><strong>{percent(summary["suspiciousAiRate"])}</strong><span>疑似AI率</span></div>
-    <div class="metric"><strong>{percent(summary["humanRate"])}</strong><span>人写作率</span></div>
-    <div class="metric"><strong>[{summary["suspiciousChars"]}]</strong><span>疑似AI写作字数</span></div>
-    <div class="metric"><strong>[{summary["totalChars"]}]</strong><span>总字数</span></div>
-  </section>
-  <div class="section-title">疑似片段分布图</div>
-  <section class="distribution">{distribution}</section>
+<section class="block first">
+  <h2>疑似片段分布 <small>点色块可跳到对应原文</small></h2>
+{html_strip(scan, summary, linked)}
+</section>
 {html_extra_sections(summary)}
-  <div class="section-title">原文内容 / 疑似AI写作率</div>
-  <table>
-    <thead><tr><th style="width:76%">原文内容</th><th style="width:24%">疑似AI写作率</th></tr></thead>
-    <tbody>{table_rows}</tbody>
-  </table>
-  <section class="notes">
-    <p>说明：</p>
-    <p>本报告由 AI-check 根据当前助手逐段判断结果生成，AIGC值与文章质量无关，仅供参考。</p>
-    <p>本报告不代表知网、维普、Turnitin 或其他闭源平台检测结果。</p>
-    <p>疑似AI生成段落中的“片段”为检测自动划分，与原文自然段可能不同。</p>
-    <p>EasyIdea官网：<a class="site-link" href="{OFFICIAL_SITE}">{OFFICIAL_SITE}</a></p>
-  </section>
+{html_section(f"原文内容 / 疑似AI写作率（{summary['fragmentCount']} 个片段）", passages, anchor="passages")}
+  <footer class="closing">
+    <p>检测范围：{html.escape(DETECTION_SCOPE)}</p>
+    <p>本报告由 AI-check 根据当前助手逐段判断结果生成，AIGC值与文章质量无关，仅供参考；不代表知网、维普、Turnitin 或其他闭源平台检测结果。</p>
+    <p>“片段”为检测自动划分，与原文自然段可能不同。EasyIdea官网：<a href="{OFFICIAL_SITE}">{OFFICIAL_SITE}</a></p>
+  </footer>
+</main>
 </body>
 </html>
 """
@@ -2576,20 +2838,23 @@ def cjk_font_candidates() -> list[str]:
 def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], summary: dict[str, Any]) -> None:
     try:
         from reportlab.lib import colors  # type: ignore
-        from reportlab.lib.enums import TA_CENTER, TA_LEFT  # type: ignore
+        from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT  # type: ignore
         from reportlab.lib.pagesizes import A4  # type: ignore
         from reportlab.lib.styles import ParagraphStyle  # type: ignore
         from reportlab.lib.units import mm  # type: ignore
         from reportlab.pdfbase.cidfonts import UnicodeCIDFont  # type: ignore
         from reportlab.pdfbase import pdfmetrics  # type: ignore
         from reportlab.pdfbase.ttfonts import TTFont  # type: ignore
-        from reportlab.platypus import Flowable, LongTable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle  # type: ignore
+        from reportlab.platypus import CondPageBreak, Flowable, LongTable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle  # type: ignore
+        from reportlab.platypus.doctemplate import LayoutError  # type: ignore
+        from reportlab.platypus.flowables import HRFlowable  # type: ignore
     except Exception as exc:  # pragma: no cover - depends on optional package
         raise RuntimeError("reportlab is required for PDF output: python -m pip install reportlab") from exc
 
     def register_pdf_font() -> str:
         # reportlab cannot load CFF-outline fonts (e.g. Noto Sans CJK .otf/.ttc, PingFang), so keep
-        # trying candidates and fall back to the built-in STSong-Light CID font.
+        # trying candidates and fall back to the built-in STSong-Light CID font. There is no bold CJK
+        # face: hierarchy comes from size and colour; numbers in the hero use Helvetica-Bold.
         for cjk_font in cjk_font_candidates():
             try:
                 font_name = "AI_CHECK_CJK"
@@ -2602,433 +2867,366 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
         pdfmetrics.registerFont(UnicodeCIDFont(fallback))
         return fallback
 
-    def risk_palette(value: float) -> tuple[str, Any, Any]:
-        if value >= 0.75:
-            return "高风险", colors.HexColor("#D93025"), colors.HexColor("#FDECEC")
-        if value >= 0.45:
-            return "中风险", colors.HexColor("#B06000"), colors.HexColor("#FFF4D8")
-        return "低风险", colors.HexColor("#188038"), colors.HexColor("#E6F4EA")
+    font_name = register_pdf_font()
+    number_font = "Helvetica-Bold"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    page_w, page_h = A4
+    doc = SimpleDocTemplate(
+        str(path),
+        pagesize=A4,
+        leftMargin=17 * mm,
+        rightMargin=17 * mm,
+        topMargin=15 * mm,
+        bottomMargin=18 * mm,
+        title="AI-check / EasyIdea 论文AI率检测报告",
+        author="AI-check",
+    )
+    width = doc.width - 12  # the frame keeps 6 pt padding on each side
+    color = colors.HexColor
+    ink, muted, line, soft, accent = color(REPORT_INK), color(REPORT_MUTED), color(REPORT_LINE), color(REPORT_SOFT), color(REPORT_ACCENT)
 
-    class DistributionBars(Flowable):
-        def __init__(self, values: list[float], height: float = 22 * mm) -> None:
+    base = ParagraphStyle("AICheckBase", fontName=font_name, fontSize=9, leading=13.6, textColor=ink, alignment=TA_LEFT, wordWrap="CJK")
+    eyebrow_style = ParagraphStyle("AICheckEyebrow", parent=base, fontSize=7.8, leading=10, textColor=muted)
+    title_style = ParagraphStyle("AICheckTitle", parent=base, fontSize=17, leading=22.5)
+    meta_style = ParagraphStyle("AICheckMeta", parent=base, fontSize=7.9, leading=11.5, textColor=muted)
+    h2_style = ParagraphStyle("AICheckH2", parent=base, fontSize=11.5, leading=15)
+    headline_style = ParagraphStyle("AICheckHeadline", parent=base, fontSize=10.6, leading=15.6)
+    body_style = ParagraphStyle("AICheckBody", parent=base, fontSize=8.9, leading=14.2)
+    cell_style = ParagraphStyle("AICheckCell", parent=base, fontSize=8.3, leading=12)
+    small_style = ParagraphStyle("AICheckSmall", parent=base, fontSize=7.5, leading=10.8, textColor=muted)
+    reason_style = ParagraphStyle("AICheckReason", parent=base, fontSize=7.8, leading=11.6, textColor=color("#4B5563"))
+    th_style = ParagraphStyle("AICheckTh", parent=base, fontSize=7.6, leading=10, textColor=muted)
+    num_style = ParagraphStyle("AICheckNum", parent=cell_style, alignment=TA_RIGHT)
+    center_style = ParagraphStyle("AICheckCenter", parent=cell_style, alignment=TA_CENTER)
+    warn_style = ParagraphStyle("AICheckWarn", parent=cell_style, textColor=color("#8A3B00"))
+
+    def safe(value: Any) -> str:
+        return html.escape(str(value or "")).replace("\n", "<br/>")
+
+    def para(value: Any, style: ParagraphStyle = base) -> Paragraph:
+        return Paragraph(safe(value), style)
+
+    def h2(title: str, note: str = "", need: float = 34 * mm) -> list[Any]:
+        small = f'<font size="7.6" color="{REPORT_MUTED}">&nbsp;&nbsp;{safe(note)}</font>' if note else ""
+        return [
+            CondPageBreak(need),  # never leave a section title alone at the bottom of a page
+            Spacer(1, 6.5 * mm),
+            Paragraph(safe(title) + small, h2_style),
+            HRFlowable(width="100%", thickness=0.6, color=line, spaceBefore=3, spaceAfter=5),
+        ]
+
+    def grid(header: list[str], data: list[list[Any]], fractions: list[float], numeric: tuple[int, ...] = (), sub_rows: tuple[int, ...] = ()) -> LongTable:
+        head = [Paragraph(safe(text), ParagraphStyle("th%d" % index, parent=th_style, alignment=TA_RIGHT if index in numeric else TA_LEFT)) for index, text in enumerate(header)]
+        table = LongTable([head] + data, colWidths=[width * fraction for fraction in fractions], repeatRows=1, hAlign="LEFT", splitInRow=1)
+        commands: list[tuple[Any, ...]] = [
+            ("BACKGROUND", (0, 0), (-1, 0), soft),
+            ("LINEBELOW", (0, 0), (-1, -1), 0.5, line),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ("TOPPADDING", (0, 0), (-1, -1), 4.5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4.5),
+        ]
+        for row_index in sub_rows:
+            commands += [("LEFTPADDING", (0, row_index), (0, row_index), 16), ("TOPPADDING", (0, row_index), (-1, row_index), 2.5),
+                         ("BOTTOMPADDING", (0, row_index), (-1, row_index), 2.5)]
+        table.setStyle(TableStyle(commands))
+        return table
+
+    class RateBar(Flowable):
+        """Chapter rate: a thin track, a fill in the tier colour and the value on the right."""
+
+        def __init__(self, value: float, sub: bool = False) -> None:
             super().__init__()
-            self.values = [max(0.0, min(1.0, float(value))) for value in values]
-            self.height = height
-            self.width = 0
+            self.value, self.sub, self.width = max(0.0, min(1.0, value)), sub, 0.0
+
+        def wrap(self, avail_width: float, avail_height: float) -> tuple[float, float]:
+            self.width = avail_width
+            return avail_width, 10
+
+        def draw(self) -> None:
+            text = percent(self.value)
+            ink_hex = risk_of(self.value)[2]
+            text_w = 30
+            track = max(10.0, self.width - text_w - 4)
+            self.canv.setFillColor(color("#EEF0F3"))
+            self.canv.roundRect(0, 3, track, 4, 2, stroke=0, fill=1)
+            self.canv.setFillColor(color(ink_hex))
+            self.canv.roundRect(0, 3, max(2.0, track * self.value), 4, 2, stroke=0, fill=1)
+            self.canv.setFont(number_font, 7.6 if self.sub else 8)
+            self.canv.setFillColor(color(ink_hex))
+            self.canv.drawRightString(self.width, 1.6, text)
+
+    class PositionStrip(Flowable):
+        """The detected text left to right; bar height and colour follow the risk tier, chapter starts below."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.strip = position_strip(scan, summary)
+            self.width, self.height = 0.0, 17.5 * mm
 
         def wrap(self, avail_width: float, avail_height: float) -> tuple[float, float]:
             self.width = avail_width
             return avail_width, self.height
 
         def draw(self) -> None:
-            pad = 6
-            base_y = pad + 1
-            chart_h = self.height - pad * 2 - 1
-            self.canv.setFillColor(softer)
-            self.canv.setStrokeColor(border)
-            self.canv.roundRect(0, 0, self.width, self.height, 6, stroke=1, fill=1)
-            self.canv.setStrokeColor(colors.HexColor("#E5EAF1"))
-            self.canv.setLineWidth(0.5)
-            self.canv.line(pad, base_y, self.width - pad, base_y)
-            if not self.values:
-                return
-            gap = 1.2
-            max_bars = max(1, int((self.width - pad * 2) / 2.6))
-            values = self.values[:max_bars]
-            available = self.width - pad * 2 - gap * max(0, len(values) - 1)
-            bar_w = max(1.4, min(5.0, available / max(1, len(values))))
-            x = pad
-            for value in values:
-                _, accent, _tint = risk_palette(value)
-                height = max(5, value * chart_h)
-                self.canv.setFillColor(accent)
-                self.canv.roundRect(x, base_y, bar_w, height, 1.2, stroke=0, fill=1)
-                x += bar_w + gap
+            canvas_obj = self.canv
+            bar_h = 10.5 * mm
+            base_y = self.height - bar_h - 1
+            canvas_obj.setStrokeColor(color("#DEE2E6"))
+            canvas_obj.setLineWidth(0.6)
+            canvas_obj.line(0, base_y, self.width, base_y)
+            blocks = self.strip["blocks"]
+            gap = 0.0 if len(blocks) > 120 else 0.9
+            for block in blocks:
+                key, _label, ink_hex, _tint, share = strip_tier(block["value"])
+                x, w = block["start"] * self.width, max(0.6, block["width"] * self.width - gap)
+                if key == "none":
+                    canvas_obj.setStrokeColor(color(ink_hex))
+                    canvas_obj.setDash(2, 1.5)
+                    canvas_obj.setLineWidth(0.5)
+                    canvas_obj.rect(x + 0.3, base_y + 0.3, max(0.3, w - 0.6), bar_h - 0.6, stroke=1, fill=0)
+                    canvas_obj.setDash()
+                else:
+                    canvas_obj.setFillColor(color(ink_hex))
+                    canvas_obj.rect(x, base_y, w, max(1.2, bar_h * share), stroke=0, fill=1)
+            font_size = 6.8
+            labels = mark_labels(self.strip["marks"], self.width, font_size, lambda text: pdfmetrics.stringWidth(text, font_name, font_size))
+            canvas_obj.setLineWidth(0.6)
+            for mark, label in zip(self.strip["marks"], labels):
+                x = mark["start"] * self.width
+                canvas_obj.setStrokeColor(color("#868E96"))
+                canvas_obj.line(x, base_y, x, base_y - 5)
+                if label:
+                    canvas_obj.setFont(font_name, font_size)
+                    canvas_obj.setFillColor(color("#495057"))
+                    canvas_obj.drawString(x + 2.4, base_y - 9.5, label)
+            if not blocks:
+                canvas_obj.setFont(font_name, 8)
+                canvas_obj.setFillColor(muted)
+                canvas_obj.drawString(0, base_y + 8, "没有可检测的正文。")
 
-    font_name = register_pdf_font()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    def legend() -> Paragraph:
+        items = [f'<font color="{ink_hex}">■</font> {label}' for _floor, _key, label, ink_hex, _tint, _share in RISK_TIERS]
+        items.append(f'<font color="{CLEAR_TIER[2]}">▁</font> 未标出')
+        if summary.get("coverage") and not summary["coverage"].get("complete", True):
+            items.append(f'<font color="{UNJUDGED_TIER[2]}">□</font> 未判断')
+        hint = "从左到右是全文正文，宽度按字数，越高越可疑；不含参考文献、致谢等未检测内容"
+        return Paragraph("&nbsp;&nbsp;&nbsp;&nbsp;".join(items) + f'<br/><font color="{REPORT_MUTED}">{hint}</font>', small_style)
 
-    page_w, page_h = A4
-    doc = SimpleDocTemplate(
-        str(path),
-        pagesize=A4,
-        rightMargin=16 * mm,
-        leftMargin=16 * mm,
-        topMargin=18 * mm,
-        bottomMargin=16 * mm,
-        title="AI-check / EasyIdea 论文AI率检测报告",
-        author="AI-check",
-    )
-
-    blue = colors.HexColor("#2563EB")
-    blue_dark = colors.HexColor("#1D4ED8")
-    ink = colors.HexColor("#202124")
-    muted = colors.HexColor("#5F6368")
-    border = colors.HexColor("#D7DEE8")
-    soft = colors.HexColor("#F6F8FB")
-    softer = colors.HexColor("#FBFCFE")
-    red = colors.HexColor("#D93025")
-    green = colors.HexColor("#188038")
-    amber = colors.HexColor("#B06000")
-    soft_red = colors.HexColor("#FDECEC")
-    soft_amber = colors.HexColor("#FFF4D8")
-    soft_green = colors.HexColor("#E6F4EA")
-    soft_blue = colors.HexColor("#E8F0FE")
-    soft_slate = colors.HexColor("#F8FAFC")
-
-    base = ParagraphStyle("AICheckBase", fontName=font_name, fontSize=9.1, leading=13.0, textColor=ink, alignment=TA_LEFT, wordWrap="CJK")
-    title_style = ParagraphStyle("AICheckTitle", parent=base, fontSize=19.2, leading=24, alignment=TA_LEFT, textColor=colors.HexColor("#0F172A"), spaceAfter=1.3 * mm)
-    subtitle_style = ParagraphStyle("AICheckSubtitle", parent=base, fontSize=8.7, leading=11.8, alignment=TA_LEFT, textColor=muted)
-    meta_style = ParagraphStyle("AICheckMeta", parent=base, fontSize=8.2, leading=11.4, textColor=ink)
-    section_style = ParagraphStyle("AICheckSection", parent=base, fontSize=11.3, leading=14.8, textColor=colors.HexColor("#0F172A"))
-    metric_value_style = ParagraphStyle("AICheckMetricValue", parent=base, fontSize=16, leading=18.5, alignment=TA_CENTER, textColor=red)
-    metric_label_style = ParagraphStyle("AICheckMetricLabel", parent=base, fontSize=7.5, leading=9.8, alignment=TA_CENTER, textColor=muted)
-    table_header_style = ParagraphStyle("AICheckTableHeader", parent=base, fontSize=8.5, leading=10.8, alignment=TA_CENTER, textColor=colors.HexColor("#0F172A"))
-    body_style = ParagraphStyle("AICheckBody", parent=base, fontSize=8.55, leading=12.4)
-    reason_style = ParagraphStyle("AICheckReason", parent=base, fontSize=7.15, leading=9.8, textColor=colors.HexColor("#6B7280"))
-    score_style = ParagraphStyle("AICheckScore", parent=base, fontSize=8.25, leading=10.8, alignment=TA_CENTER)
-    note_style = ParagraphStyle("AICheckNote", parent=base, fontSize=7.9, leading=11.0, textColor=muted)
-
-    def safe(value: Any) -> str:
-        return html.escape(str(value or "")).replace("\n", "<br/>")
-
-    def paragraph(value: Any, style: ParagraphStyle = base) -> Paragraph:
-        return Paragraph(safe(value), style)
-
-    def pill(text: str, bg: Any, fg: Any) -> Table:
-        pill_style = ParagraphStyle(
-            "AICheckPill",
-            parent=base,
-            fontSize=7.2,
-            leading=9.2,
-            alignment=TA_CENTER,
-            textColor=fg,
-        )
-        table = Table([[Paragraph(safe(text), pill_style)]], hAlign="LEFT")
-        table.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, -1), bg),
-                    ("BOX", (0, 0), (-1, -1), 0.45, fg),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 5),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-                    ("TOPPADDING", (0, 0), (-1, -1), 1.8),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 1.8),
-                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ]
-            )
-        )
+    def tag(value: float) -> Table:
+        _key, label, ink_hex, tint = risk_of(value)
+        table = Table([[Paragraph(f'<font color="{ink_hex}">{label}</font>', ParagraphStyle("tag", parent=center_style, fontSize=7.8, leading=10))]],
+                      colWidths=[15 * mm], hAlign="CENTER")
+        table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), color(tint)), ("TOPPADDING", (0, 0), (-1, -1), 1.5),
+                                   ("BOTTOMPADDING", (0, 0), (-1, -1), 2), ("ROUNDEDCORNERS", [2, 2, 2, 2])]))
         return table
 
-    def header_card() -> Table:
-        meta_data = [
-            [paragraph(f"检测时间：{detection_time}", meta_style), paragraph(f"检测文献：{title}", meta_style)],
-            [paragraph(f"作者：{author}", meta_style), paragraph("检测类型：AIGC 写作检测" + (f"（判断模型：{summary['judge']}）" if summary.get("judge") else ""), meta_style)],
-            [paragraph("官网：AI-check / EasyIdea", meta_style), paragraph(f"检测范围：{scope}", meta_style)],
+    title = str(scan.get("documentTitle") or "untitled")
+
+    def make_story(split_rows: bool) -> list[Any]:
+        """Passage rows stay whole on a page; split_rows is the fallback for a row taller than a page."""
+        # ---------------------------------------------------------------- header and hero
+        title = str(scan.get("documentTitle") or "untitled")
+        author = report_author(scan)
+        meta = []
+        if author:
+            meta.append(("作者", author))
+        meta.append(("检测时间", datetime.now().strftime("%Y-%m-%d %H:%M")))
+        meta.append(("检测类型", "AIGC 写作检测" + (f"（判断模型：{summary['judge']}）" if summary.get("judge") else "")))
+        meta.append(("检测字数", str(summary["totalChars"])))
+        story: list[Any] = [
+            para("AI-check / EasyIdea 论文AI率检测报告", eyebrow_style),
+            Spacer(1, 1.5 * mm),
+            para(title, title_style),
+            HRFlowable(width="100%", thickness=1.3, color=accent, spaceBefore=3, spaceAfter=4),
+            Paragraph("&nbsp;&nbsp;&nbsp;&nbsp;".join(f'{safe(key)} <font color="{REPORT_INK}">{safe(value)}</font>' for key, value in meta), meta_style),
         ]
-        meta_table = Table(meta_data, colWidths=[doc.width * 0.38, doc.width * 0.62], hAlign="LEFT")
-        meta_table.setStyle(
-            TableStyle(
-                [
-                    ("SPAN", (0, 2), (1, 2)),
-                    ("BACKGROUND", (0, 0), (-1, -1), colors.white),
-                    ("BOX", (0, 0), (-1, -1), 0.45, border),
-                    ("INNERGRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#E7EDF5")),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 7),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-                    ("TOPPADDING", (0, 0), (-1, -1), 4.5),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4.5),
-                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ]
-            )
-        )
-        content = [
-            pill("AIGC 写作检测", blue_dark, colors.white),
+        banner = coverage_banner(summary)
+        if banner:
+            box = Table([[para(banner, warn_style)]], colWidths=[width])
+            box.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), color("#FFF8E6")), ("LINEBEFORE", (0, 0), (0, -1), 2.4, color("#E8A317")),
+                                     ("LEFTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
+            story += [Spacer(1, 4 * mm), box]
+        goal, rate_hex = target_status(summary)
+        left = [
+            para("AI率（参考值）", small_style),
             Spacer(1, 2.5 * mm),
-            Paragraph("AI-check / EasyIdea 论文AI率检测报告", title_style),
-            Paragraph("独立解析 DOCX / Markdown / LaTeX / PDF · 可选择文本报告 · 结果仅供参考", subtitle_style),
-            Spacer(1, 3 * mm),
-            meta_table,
+            Paragraph(f'<font name="{number_font}" size="30" color="{rate_hex}">{percent(summary["aiRate"])}</font>',
+                      ParagraphStyle("big", parent=base, leading=33)),
         ]
-        table = Table([["", content]], colWidths=[4 * mm, doc.width - 4 * mm], hAlign="LEFT")
-        table.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (0, 0), blue_dark),
-                    ("BACKGROUND", (1, 0), (1, 0), soft_slate),
-                    ("BOX", (0, 0), (-1, -1), 0.55, border),
-                    ("LEFTPADDING", (0, 0), (0, 0), 0),
-                    ("RIGHTPADDING", (0, 0), (0, 0), 0),
-                    ("LEFTPADDING", (1, 0), (1, 0), 8),
-                    ("RIGHTPADDING", (1, 0), (1, 0), 8),
-                    ("TOPPADDING", (0, 0), (-1, -1), 0),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-                    ("TOPPADDING", (1, 0), (1, 0), 7),
-                    ("BOTTOMPADDING", (1, 0), (1, 0), 7),
-                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ]
-            )
-        )
-        return table
+        if goal:
+            left += [Spacer(1, 1.5 * mm), Paragraph(f'<font color="{rate_hex}">{safe(goal)}</font>', ParagraphStyle("goal", parent=small_style, fontSize=7.9))]
 
-    def section_title(text: str) -> Table:
-        table = Table([["", paragraph(text, section_style)]], colWidths=[4 * mm, doc.width - 4 * mm], hAlign="LEFT")
-        table.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (0, 0), blue),
-                    ("BACKGROUND", (1, 0), (1, 0), soft),
-                    ("BOX", (0, 0), (-1, -1), 0.5, border),
-                    ("LEFTPADDING", (0, 0), (0, 0), 0),
-                    ("RIGHTPADDING", (0, 0), (0, 0), 0),
-                    ("LEFTPADDING", (1, 0), (1, 0), 8),
-                    ("RIGHTPADDING", (1, 0), (1, 0), 8),
-                    ("TOPPADDING", (0, 0), (-1, -1), 5),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ]
-            )
+        kpi_label = ParagraphStyle("kpiLabel", parent=small_style, fontSize=7.4, leading=10)
+        kpi_value = ParagraphStyle("kpiValue", parent=base, fontSize=12, leading=15)
+        kpis = Table(
+            [[para("疑似AI率", kpi_label), para("人写作率", kpi_label), para("疑似AI写作字数 / 总字数", kpi_label)],
+             [Paragraph(f'<font name="{number_font}">{value}</font>', kpi_value)
+              for value in (percent(summary["suspiciousAiRate"]), percent(summary["humanRate"]), f"{summary['suspiciousChars']} / {summary['totalChars']}")]],
+            colWidths=[(width - 46 * mm - 22) * share for share in (0.3, 0.3, 0.4)], hAlign="LEFT",
         )
-        return table
-
-    def metric_table() -> Table:
-        values = [
-            (percent(summary["aiRate"]), "AI率", red, soft_red),
-            (percent(summary["suspiciousAiRate"]), "疑似AI率", amber, soft_amber),
-            (percent(summary["humanRate"]), "人写作率", green, soft_green),
-            (str(summary["suspiciousChars"]), "疑似AI写作字数", red, soft_red),
-            (str(summary["totalChars"]), "总字数", blue_dark, soft_blue),
+        kpis.setStyle(TableStyle([("LINEABOVE", (0, 0), (-1, 0), 0.5, line), ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                                  ("TOPPADDING", (0, 0), (-1, 0), 4), ("TOPPADDING", (0, 1), (-1, 1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+        right = [
+            para(report_headline(summary, rows), headline_style),
+            Spacer(1, 2.5 * mm),
+            kpis,
+            Spacer(1, 2.5 * mm),
+            para(RATE_EXPLANATION, small_style),
         ]
-        value_cells = []
-        label_cells = []
-        for value, label, color, tint in values:
-            value_style = ParagraphStyle(f"AICheckMetricValue{label}", parent=metric_value_style, textColor=color)
-            value_cells.append(Paragraph(safe(value), value_style))
-            label_cells.append(Paragraph(safe(label), metric_label_style))
-        table = Table([value_cells, label_cells], colWidths=[doc.width / 5] * 5, hAlign="LEFT")
-        table_style_commands: list[tuple[Any, ...]] = [
-            ("BOX", (0, 0), (-1, -1), 0.55, border),
-            ("INNERGRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#E6ECF4")),
-            ("TOPPADDING", (0, 0), (-1, 0), 8),
-            ("BOTTOMPADDING", (0, 0), (-1, 0), 2),
-            ("TOPPADDING", (0, 1), (-1, 1), 0),
-            ("BOTTOMPADDING", (0, 1), (-1, 1), 8),
-            ("LEFTPADDING", (0, 0), (-1, -1), 4),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ]
-        for index, (_, _, color, tint) in enumerate(values):
-            table_style_commands.extend(
-                [
-                    ("BACKGROUND", (index, 0), (index, 1), tint),
-                    ("LINEABOVE", (index, 0), (index, 0), 1.25, color),
-                ]
-            )
-        table.setStyle(
-            TableStyle(table_style_commands)
-        )
-        return table
+        hero = Table([[left, right]], colWidths=[46 * mm, width - 46 * mm])
+        hero.setStyle(TableStyle([
+            ("BOX", (0, 0), (-1, -1), 0.6, line),
+            ("LINEAFTER", (0, 0), (0, 0), 0.6, line),
+            ("BACKGROUND", (0, 0), (0, 0), soft),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 11),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 11),
+            ("TOPPADDING", (0, 0), (-1, -1), 10),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
+        ]))
+        story += [Spacer(1, 5 * mm), hero]
+        story += h2("疑似片段分布", f"共 {summary['fragmentCount']} 个疑似片段")
+        story += [PositionStrip(), Spacer(1, 1 * mm), legend()]
 
-    def mini_table(header: list[str], data: list[list[Any]], widths: list[float]) -> LongTable:
-        cells = [[paragraph(text, table_header_style) for text in header], *data]
-        table = LongTable(cells, colWidths=[doc.width * width for width in widths], repeatRows=1, hAlign="LEFT", splitByRow=1)
-        table.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, 0), soft_blue),
-                    ("BOX", (0, 0), (-1, -1), 0.45, border),
-                    ("INNERGRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#E5EAF1")),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 6),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-                    ("TOPPADDING", (0, 0), (-1, -1), 4),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ]
-            )
-        )
-        return table
-
-    def extra_pdf_sections() -> list[Any]:
-        out: list[Any] = []
+        # ---------------------------------------------------------------- the same sections as the HTML report
         residue = summary.get("generationResidue") or []
         if residue:
-            data = [[paragraph(item["label"], body_style), paragraph(item["text"], body_style)] for item in residue]
-            out += [
-                section_title(f"{RESIDUE_TITLE}（{len(residue)} 处）"),
-                Spacer(1, 3 * mm),
-                paragraph(RESIDUE_NOTE, note_style),
-                Spacer(1, 2 * mm),
-                mini_table(["类型", "原文"], data, [0.22, 0.78]),
-                Spacer(1, 6 * mm),
-            ]
+            story += h2(f"{RESIDUE_TITLE}（{len(residue)} 处）")
+            story += [para(RESIDUE_NOTE, warn_style), Spacer(1, 2 * mm),
+                      grid(["类型", "原文"], [[para(item["label"], cell_style), para(item["text"], cell_style)] for item in residue], [0.22, 0.78])]
         if summary.get("target"):
-            out += [section_title(TARGET_TITLE), Spacer(1, 3 * mm), paragraph(target_headline(summary), body_style), Spacer(1, 2 * mm)]
-            data = [
-                [paragraph(number, score_style), [paragraph(where, body_style), Spacer(1, 2), paragraph(excerpt, reason_style)], paragraph(value, score_style), paragraph(after, score_style)]
-                for number, where, excerpt, value, after in plan_rows(summary)
-            ]
-            if data:
-                out += [mini_table(["顺序", "片段", "AIGC值", "改后全文（估算）"], data, [0.08, 0.58, 0.14, 0.2]), Spacer(1, 2 * mm)]
-            out += [paragraph(summary["target"]["note"], note_style), Spacer(1, 6 * mm)]
+            story += h2(TARGET_TITLE)
+            story += [para(target_headline(summary), cell_style), Spacer(1, 2 * mm)]
+            plan = plan_rows(summary)
+            if plan:
+                story.append(grid(
+                    ["顺序", "片段", "AIGC值", "改后全文（估算）"],
+                    [[para(number, num_style), [para(where, cell_style), para(excerpt, small_style)], para(value, num_style), para(after, num_style)]
+                     for number, where, excerpt, value, after in plan],
+                    [0.08, 0.62, 0.12, 0.18], numeric=(0, 2, 3),
+                ))
+            story += [Spacer(1, 1.5 * mm), para(summary["target"]["note"], small_style)]
         delta = summary.get("delta")
         if delta:
-            data = [[paragraph(chapter, body_style), paragraph(before, score_style), paragraph(after, score_style)] for chapter, before, after in delta_rows(delta)]
-            out += [section_title("与上次自查对比"), Spacer(1, 3 * mm), paragraph(delta_headline(delta), body_style), Spacer(1, 2 * mm)]
-            if data:
-                out += [mini_table(["章节", "上次", "本次"], data, [0.6, 0.2, 0.2]), Spacer(1, 2 * mm)]
-            out += [paragraph(delta["note"], note_style), Spacer(1, 6 * mm)]
+            story += h2("与上次自查对比")
+            story += [para(delta_headline(delta), cell_style), Spacer(1, 2 * mm)]
+            changes = delta_rows(delta)
+            if changes:
+                story.append(grid(["章节", "上次", "本次"], [[para(chapter, cell_style), para(before, num_style), para(after, num_style)] for chapter, before, after in changes],
+                                  [0.6, 0.2, 0.2], numeric=(1, 2)))
+            story += [Spacer(1, 1.5 * mm), para(delta["note"], small_style)]
         sections = summary.get("sectionBreakdown") or []
         if sections:
-            data = [
-                [paragraph(label, reason_style if sub else body_style), paragraph(item["chars"], score_style), paragraph(item["suspiciousChars"], score_style), paragraph(percent(item["aiRate"]), score_style)]
-                for label, item, sub in breakdown_rows(sections)
-            ]
-            out += [section_title("章节分布（按对全文 AI 率的贡献排序）"), Spacer(1, 3 * mm), mini_table(["章节", "字数", "疑似字数", "章节AI率"], data, [0.52, 0.14, 0.16, 0.18]), Spacer(1, 6 * mm)]
+            story += h2("章节分布", "按对全文 AI 率的贡献排序")
+            data, subs = [], []
+            for index, (label, item, sub) in enumerate(breakdown_rows(sections), start=1):
+                style = ParagraphStyle("sub", parent=cell_style, fontSize=7.7, textColor=muted) if sub else cell_style
+                number = ParagraphStyle("subnum", parent=style, alignment=TA_RIGHT)
+                data.append([para(label.replace("└ ", ""), style), para(item["chars"], number), para(item["suspiciousChars"], number), RateBar(float(item["aiRate"]), sub)])
+                if sub:
+                    subs.append(index)
+            story.append(grid(["章节", "字数", "疑似字数", "章节AI率"], data, [0.5, 0.11, 0.12, 0.27], numeric=(1, 2), sub_rows=tuple(subs)))
         signals = summary.get("topSignals") or []
         if signals:
-            data = [
-                [paragraph(item["signal"], body_style), paragraph(item["chunks"], score_style), paragraph(item.get("sample") or "-", reason_style), paragraph("、".join(item["examples"]), reason_style)]
-                for item in signals
-            ]
-            out += [section_title("高频写作模式（脚本统计，供改写参考）"), Spacer(1, 3 * mm), mini_table(["信号", "出现片段数", "原文示例", "示例片段"], data, [0.34, 0.12, 0.34, 0.2]), Spacer(1, 6 * mm)]
+            story += h2("高频写作模式", "脚本统计，供改写参考")
+            story.append(grid(
+                ["信号", "出现片段数", "原文示例", "示例片段"],
+                [[para(item["signal"], cell_style), para(item["chunks"], num_style), para(item.get("sample") or "-", cell_style),
+                  para("、".join(item["examples"]), small_style)] for item in signals],
+                [0.3, 0.11, 0.37, 0.22], numeric=(1,),
+            ))
         repetition = summary.get("internalRepetition") or []
         if repetition:
-            data = []
-            for item in repetition:
-                first = [paragraph(item["first"]["text"], body_style)]
-                second = [paragraph(item["second"]["text"], body_style)]
-                if item["first"].get("sectionTitle"):
-                    first += [Spacer(1, 2), paragraph(item["first"]["sectionTitle"], reason_style)]
-                if item["second"].get("sectionTitle"):
-                    second += [Spacer(1, 2), paragraph(item["second"]["sectionTitle"], reason_style)]
-                data.append([first, second, paragraph(percent(item["similarity"]), score_style)])
-            out += [
-                section_title(f"前后重复表述（{len(repetition)} 处，仅同文比对，不是查重结果）"),
-                Spacer(1, 3 * mm),
-                mini_table(["首次出现", "再次出现", "相似度"], data, [0.43, 0.43, 0.14]),
-                Spacer(1, 6 * mm),
-            ]
+            story += h2(f"前后重复表述（{len(repetition)} 处）", "仅同文比对，不是查重结果")
+            story.append(grid(
+                ["首次出现", "再次出现", "相似度"],
+                [[[para(item["first"]["text"], cell_style), para(item["first"].get("sectionTitle") or "", small_style)],
+                  [para(item["second"]["text"], cell_style), para(item["second"].get("sectionTitle") or "", small_style)],
+                  para(percent(item["similarity"]), num_style)] for item in repetition],
+                [0.43, 0.43, 0.14], numeric=(2,),
+            ))
+        notes = []
         skipped = skipped_line(summary)
         if skipped:
-            out += [paragraph(skipped, note_style), Spacer(1, 6 * mm)]
-        for item in summary.get("structureWarnings") or []:
-            out += [paragraph(f"结构提示：{item.get('message') or ''}", note_style), Spacer(1, 3 * mm)]
-        return out
+            notes.append(skipped)
+        notes += [f"结构提示：{item.get('message') or ''}" for item in summary.get("structureWarnings") or []]
+        if notes:
+            story.append(Spacer(1, 4 * mm))
+            story += [para(note, small_style) for note in notes]
 
-    detection_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    title = str(scan.get("documentTitle") or "untitled")
-    author = str(scan.get("author") or "unknown")
-    scope = DETECTION_SCOPE
-
-    story: list[Any] = [
-        header_card(),
-        Spacer(1, 6 * mm),
-        section_title("检测结果"),
-        Spacer(1, 3 * mm),
-        *(
-            [Table([[paragraph(coverage_banner(summary), body_style)]], colWidths=[doc.width], style=TableStyle([
-                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FFF8E1")),
-                ("BOX", (0, 0), (-1, -1), 0.8, colors.HexColor("#F0B429")),
-                ("LEFTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-            ])), Spacer(1, 3 * mm)]
-            if coverage_banner(summary)
-            else []
-        ),
-        metric_table(),
-        Spacer(1, 6 * mm),
-        section_title(f"疑似片段分布图（{summary['fragmentCount']} 段）"),
-        Spacer(1, 3 * mm),
-        DistributionBars([row["result"].aigcValue for row in rows]),
-        Spacer(1, 2 * mm),
-        Table(
-            [[pill("低风险", soft_green, green), pill("中风险", soft_amber, amber), pill("高风险", soft_red, red)]],
-            colWidths=[doc.width / 3] * 3,
-            hAlign="LEFT",
-        ),
-        Spacer(1, 2 * mm),
-        paragraph("柱形越高表示 AIGC 值越高，颜色由绿到红代表风险升高。", note_style),
-        Spacer(1, 6 * mm),
-        *extra_pdf_sections(),
-        section_title(f"原文内容 / 疑似AI写作率（{summary['fragmentCount']} 段）"),
-        Spacer(1, 3 * mm),
-    ]
-
-    table_data: list[list[Any]] = [[paragraph("原文内容", table_header_style), paragraph("疑似AI写作率", table_header_style)]]
-    for row in rows:
-        result: Result = row["result"]
-        reason = report_reason(result)
-        value = max(0.0, min(1.0, result.aigcValue))
-        label, accent, tint = risk_palette(value)
-        original_cell: list[Any] = [paragraph(row["text"], body_style)]
-        if reason:
-            original_cell.extend([Spacer(1, 2), paragraph(f"检测原因：{reason}", reason_style)])
-        if row.get("hits"):
-            original_cell.extend([Spacer(1, 1), paragraph(hits_text(row["hits"]), reason_style)])
-        score = Paragraph(
-            f'<b>{label}</b><br/><font color="{accent.hexval()}">AIGC值：{value:.3f}</font>',
-            score_style,
-        )
-        table_data.append([original_cell, score])
-
-    report_table = LongTable(table_data, colWidths=[doc.width * 0.74, doc.width * 0.26], repeatRows=1, hAlign="LEFT", splitByRow=1)
-    table_style_commands: list[tuple[Any, ...]] = [
-        ("BACKGROUND", (0, 0), (-1, 0), soft_blue),
-        ("BOX", (0, 0), (-1, -1), 0.45, border),
-        ("INNERGRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#E5EAF1")),
-        ("LEFTPADDING", (0, 0), (-1, -1), 7),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-        ("TOPPADDING", (0, 0), (-1, -1), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-    ]
-    for row_index in range(1, len(table_data)):
-        result = rows[row_index - 1]["result"]
-        value = max(0.0, min(1.0, result.aigcValue))
-        _, accent, tint = risk_palette(value)
-        table_style_commands.extend(
-            [
-                ("BACKGROUND", (0, row_index), (-1, row_index), tint),
-                ("LINEBEFORE", (1, row_index), (1, row_index), 1.0, accent),
+        # ---------------------------------------------------------------- passages
+        story += h2(f"原文内容 / 疑似AI写作率（{summary['fragmentCount']} 个片段）")
+        if rows:
+            table_data: list[list[Any]] = [[para("原文内容", th_style), para("疑似AI写作率", ParagraphStyle("thc", parent=th_style, alignment=TA_CENTER))]]
+            edges = []
+            for row in rows:
+                result: Result = row["result"]
+                value = max(0.0, min(1.0, result.aigcValue))
+                cell: list[Any] = []
+                where = passage_where(row.get("chunk") or {})
+                if where:
+                    cell += [para(where, small_style), Spacer(1, 1.5)]
+                cell.append(para(row["text"], body_style))
+                if result.reason.strip():
+                    cell += [Spacer(1, 3), Paragraph(f'<font color="{REPORT_MUTED}">检测原因　</font>{safe(result.reason.strip())}', reason_style)]
+                signal_names = [signal.strip() for signal in result.signals if signal.strip()]
+                if signal_names:
+                    cell += [Spacer(1, 1), Paragraph(f'<font color="{REPORT_MUTED}">信号　</font>' + " · ".join(safe(name) for name in signal_names), reason_style)]
+                if row.get("hits"):
+                    cell += [Spacer(1, 1), para(hits_text(row["hits"]), small_style)]
+                table_data.append([cell, [tag(value), Spacer(1, 2.5), Paragraph(f"AIGC值：{value:.3f}", ParagraphStyle("score", parent=center_style, fontSize=8.2))]])
+                edges.append(risk_of(value)[2])
+            passages = LongTable(table_data, colWidths=[width * 0.8, width * 0.2], repeatRows=1, hAlign="LEFT", splitInRow=1 if split_rows else 0)
+            commands: list[tuple[Any, ...]] = [
+                ("BACKGROUND", (0, 0), (-1, 0), soft),
+                ("LINEBELOW", (0, 0), (-1, -1), 0.5, line),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                ("TOPPADDING", (0, 0), (-1, -1), 7),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+                ("TOPPADDING", (0, 0), (-1, 0), 4.5),
+                ("BOTTOMPADDING", (0, 0), (-1, 0), 4.5),
+                ("TOPPADDING", (1, 1), (1, -1), 10),
             ]
-        )
-    report_table.setStyle(TableStyle(table_style_commands))
-    story.append(report_table)
-    story.extend(
-        [
-            Spacer(1, 7 * mm),
-            section_title("说明"),
-            Spacer(1, 2.5 * mm),
-            paragraph("本报告由 AI-check 根据当前助手逐段判断结果生成，AIGC值与文章质量无关，仅供参考。", note_style),
-            paragraph("本报告不代表知网、维普、Turnitin 或其他闭源平台检测结果。", note_style),
-            paragraph("疑似AI生成段落中的“片段”为检测自动划分，与原文自然段可能不同。", note_style),
-            paragraph(f"EasyIdea 官网：{OFFICIAL_SITE}", note_style),
+            for row_index, edge in enumerate(edges, start=1):
+                commands.append(("LINEBEFORE", (0, row_index), (0, row_index), 2.4, color(edge)))
+            passages.setStyle(TableStyle(commands))
+            story.append(passages)
+        else:
+            story.append(para("没有 AIGC 值在 0.30 以上的片段。", cell_style))
+
+        story += h2("说明", need=24 * mm)
+        story += [
+            para(f"检测范围：{DETECTION_SCOPE}", small_style),
+            para("本报告由 AI-check 根据当前助手逐段判断结果生成，AIGC值与文章质量无关，仅供参考；不代表知网、维普、Turnitin 或其他闭源平台检测结果。", small_style),
+            para("“片段”为检测自动划分，与原文自然段可能不同。", small_style),
+            Paragraph(f'EasyIdea 官网：<a href="{OFFICIAL_SITE}" color="{REPORT_ACCENT}">{OFFICIAL_SITE}</a>', small_style),
         ]
-    )
+
+        return story
+
+    short_title = title if len(title) <= 34 else title[:33] + "…"
 
     def draw_page(canvas_obj: Any, doc_obj: Any) -> None:
         canvas_obj.saveState()
-        header_h = 8.5 * mm
-        canvas_obj.setFillColor(soft_slate)
-        canvas_obj.rect(0, page_h - header_h, page_w, header_h, stroke=0, fill=1)
-        canvas_obj.setStrokeColor(blue_dark)
-        canvas_obj.setLineWidth(0.7)
-        canvas_obj.line(0, page_h - header_h, page_w, page_h - header_h)
-        canvas_obj.setFont(font_name, 7.6)
-        canvas_obj.setFillColor(blue_dark)
-        canvas_obj.drawString(doc_obj.leftMargin, page_h - 5.6 * mm, "AI-check / EasyIdea")
-        canvas_obj.setFillColor(muted)
-        canvas_obj.drawRightString(page_w - doc_obj.rightMargin, page_h - 5.6 * mm, f"第 {doc_obj.page} 页")
         footer_y = 10 * mm
-        canvas_obj.setStrokeColor(colors.HexColor("#E5E7EB"))
+        canvas_obj.setStrokeColor(line)
         canvas_obj.setLineWidth(0.5)
-        canvas_obj.line(doc_obj.leftMargin, footer_y + 4, page_w - doc_obj.rightMargin, footer_y + 4)
-        canvas_obj.setFont(font_name, 7.5)
+        left_x, right_x = doc_obj.leftMargin + 6, page_w - doc_obj.rightMargin - 6
+        canvas_obj.line(left_x, footer_y + 4.5, right_x, footer_y + 4.5)
+        canvas_obj.setFont(font_name, 7.2)
         canvas_obj.setFillColor(muted)
-        canvas_obj.drawString(doc_obj.leftMargin, footer_y - 1, "AI-check / EasyIdea · 参考报告")
-        canvas_obj.drawRightString(page_w - doc_obj.rightMargin, footer_y - 1, f"第 {doc_obj.page} 页")
+        canvas_obj.drawString(left_x, footer_y - 1, f"AI-check / EasyIdea 论文AI率检测报告 · {short_title}")
+        canvas_obj.drawRightString(right_x, footer_y - 1, f"第 {doc_obj.page} 页")
         canvas_obj.restoreState()
 
-    doc.build(story, onFirstPage=draw_page, onLaterPages=draw_page)
+    try:
+        doc.build(make_story(False), onFirstPage=draw_page, onLaterPages=draw_page)
+    except LayoutError:
+        doc.build(make_story(True), onFirstPage=draw_page, onLaterPages=draw_page)
 
 
 def annotated_docx_name(source: Path) -> str:

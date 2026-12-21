@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.9.0 (2026-12-20)
+
+A redesigned HTML and PDF report. Judging, the chunking and the rate formulas are unchanged; summary JSON files keep the
+same fields, so `--previous` works with reports from earlier versions.
+
+- One report model feeds both formats: the conclusion sentence, the position strip and the section rows are computed
+  once, so HTML and PDF no longer drift apart.
+- Conclusion block: the AI rate as one large number with a sentence built by the script from the numbers
+  ("共标出 16 个疑似片段（高风险 9 个、中风险 7 个），第1章 绪论贡献最多。"), counting the same fragments as the passages
+  table; then the suspicious rate, the human-writing rate, the character counts and how the two rates are computed.
+  The number is ink-coloured; with `--target` it turns green or red and says how far it is from the target.
+- Position strip instead of the bar chart: every detectable chunk in document order, width by characters, colour and
+  height by tier (not flagged, 低/中/高风险), chapter starts below. The old chart drew only the flagged rows, so its
+  positions were not positions. Unjudged chunks of a partial report are dashed boxes; above 160 chunks neighbours of the
+  same tier and chapter are merged. In HTML each block links to its passage.
+- Chapter rates as bars, subsections indented (`tr.sub`); frequent patterns, repetition, target and re-check sections
+  restyled as plain tables; passages with a risk edge and label next to `AIGC值：0.xxx`, the reason, signals and
+  `命中` on separate lines.
+- PDF: no page header (the page number is in the footer only); a section title is never left at the bottom of a page;
+  passage rows stay whole and only a row taller than a page splits inside; tables fit the text width; an empty or
+  `unknown` author is not printed (HTML too).
+- HTML: a centred 920 px page, print CSS (A4, colours kept), a narrow-screen layout.
+- New `examples/insulator-demo`: a fictional thesis and its per-passage results, which produce the README screenshot.
+
 ## 0.8.0 (2026-12-15)
 
 Text that was silently lost or silently judged in LaTeX sources and PDFs. On 20 open-access papers, each scanned as

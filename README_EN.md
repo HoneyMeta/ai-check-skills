@@ -22,10 +22,10 @@ rewrites only after you confirm.</p>
 </div>
 
 > [!TIP]
-> **New in v0.8**: text that was silently lost or silently judged. `\\[4pt]` inside a LaTeX formula no longer swallows the
-> sections after it; numbered headings such as "8 References" and "5 Acknowledgements" are recognised in PDFs, so the
-> reference list is not part of the rate; a LaTeX appendix is listed as skipped and can be judged on request; and a file
-> with no readable text says so. [Read more →](#-new-in-v08)
+> **New in v0.9**: a redesigned report. It opens with one big AI-rate number and a one-sentence conclusion, then a
+> position strip that shows where in the paper the flagged passages are and how risky they are; chapter rates become bars
+> and each passage is coloured by risk. HTML and PDF share one layout, and in HTML a block in the strip jumps to its
+> passage. Judging and the rate formula are unchanged. [Read more →](#-new-in-v09)
 
 AI-check Skills is an open-source agent skill (Codex, Claude Code, OpenCode, …) for AI-writing
 self-check reports, AI-writing style reduction, and cleanup of repeated sentences in academic papers.
@@ -44,7 +44,9 @@ and one-click accept/reject, download EasyIdea: https://honeymeta.com/easyidea
 
 ## 📸 Report preview
 
-![AI-check report preview](docs/assets/ai-check-report-preview.png?v=20260628)
+![AI-check report preview](docs/assets/ai-check-report-preview.png?v=20261220)
+
+The screenshot comes from [examples/insulator-demo](examples/insulator-demo) (a fictional thesis); you can generate it yourself.
 
 ## 📦 Install
 
@@ -108,7 +110,8 @@ Check only chapters 3 and 4.
   quantitative results.
 - Lets the active AI assistant judge `aigcValue`, verdict, reason, and signals in the visible
   conversation.
-- Generates a polished AI-rate report as HTML and selectable-text PDF, with a per-chapter breakdown
+- Generates a polished AI-rate report as HTML and selectable-text PDF: a conclusion block (the AI rate, one sentence
+  built from the numbers, the gap to your target if you gave one), a position strip of the whole paper, a per-chapter breakdown
   ranked by contribution (top subsections under each chapter), the most frequent writing patterns, and repeated sentences inside the same
   paper (an in-document check, not a plagiarism check).
 - Applies user-confirmed replacements to a new DOCX without modifying the original document. Only the
@@ -141,6 +144,21 @@ rendering, or screenshot rendering.
 
 The scripts do not call AI models and do not produce a final AI probability by themselves. The AI
 assistant remains responsible for judgment and rewriting so the user can see the reasoning.
+
+## 🆕 New in v0.9
+
+A redesigned report; judging and the rate formula are unchanged.
+
+- **The conclusion first**: one big AI-rate number and one sentence built by the script from the numbers ("16 flagged
+  passages, 9 high and 7 medium risk; chapter 1 contributes most"), with the suspicious rate, the human-writing rate and
+  the character counts next to it and a line on how the two rates are computed. The number stays black unless
+  `--target` is given; then it turns green or red.
+- **Position strip**: drawn from every judged chunk, not only the flagged ones, so positions are true. Height and colour
+  both carry the risk, so it still reads in black-and-white print; with partial results unjudged chunks are dashed boxes.
+- Chapter rates are bars; each passage has a risk edge and tag, and keeps `AIGC值：0.xxx` verbatim.
+- **PDF matches HTML**: section titles never sit alone at the bottom of a page; a passage splits inside only when it
+  is taller than a page; an empty author no longer prints "unknown".
+- New example [examples/insulator-demo](examples/insulator-demo), which produced the README screenshot.
 
 ## 🆕 New in v0.8
 

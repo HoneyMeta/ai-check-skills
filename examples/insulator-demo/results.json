@@ -1,0 +1,307 @@
+{
+ "judge": "claude-opus-5-5",
+ "results": [
+  {
+   "chunkId": "chunk-0001",
+   "aigcValue": 0.66,
+   "verdict": "ai",
+   "sensitivity": "medium",
+   "reason": "宏观背景开头，“日益受到广泛关注”“提供一定参考”是模板化收束，没有数据",
+   "signals": [
+    "背景铺陈",
+    "模板收束"
+   ]
+  },
+  {
+   "chunkId": "chunk-0002",
+   "aigcValue": 0.12,
+   "verdict": "human",
+   "sensitivity": "low",
+   "reason": "给出基线、改动和具体指标，句式自然",
+   "signals": []
+  },
+  {
+   "chunkId": "chunk-0003",
+   "aigcValue": 0.86,
+   "verdict": "ai",
+   "sensitivity": "high",
+   "reason": "通篇宏观铺陈和价值判断，“前所未有的机遇与挑战”“兼具理论价值与现实意义”套话密集",
+   "signals": [
+    "宏观铺陈",
+    "价值判断",
+    "套话"
+   ]
+  },
+  {
+   "chunkId": "chunk-0004",
+   "aigcValue": 0.1,
+   "verdict": "human",
+   "sensitivity": "low",
+   "reason": "有线路长度、跳闸占比、巡检耗时等具体数字，并点出漏检场景",
+   "signals": []
+  },
+  {
+   "chunkId": "chunk-0005",
+   "aigcValue": 0.81,
+   "verdict": "ai",
+   "sensitivity": "high",
+   "reason": "“不仅…还…”“有力支撑”式意义总结，没有新信息",
+   "signals": [
+    "意义总结",
+    "连接词密集"
+   ]
+  },
+  {
+   "chunkId": "chunk-0006",
+   "aigcValue": 0.77,
+   "verdict": "ai",
+   "sensitivity": "high",
+   "reason": "“富有成效”“一系列重要成果”“相辅相成”，泛泛概括研究现状，未引任何文献",
+   "signals": [
+    "泛化概括",
+    "套话"
+   ]
+  },
+  {
+   "chunkId": "chunk-0007",
+   "aigcValue": 0.14,
+   "verdict": "human",
+   "sensitivity": "low",
+   "reason": "具体方法和失效条件，带作者自述局限，口吻自然",
+   "signals": []
+  },
+  {
+   "chunkId": "chunk-0008",
+   "aigcValue": 0.18,
+   "verdict": "human",
+   "sensitivity": "low",
+   "reason": "引用具体数值并指出数据集局限",
+   "signals": []
+  },
+  {
+   "chunkId": "chunk-0009",
+   "aigcValue": 0.72,
+   "verdict": "ai",
+   "sensitivity": "medium",
+   "reason": "“一方面…另一方面…”对称结构，问题陈述空泛",
+   "signals": [
+    "对称句式",
+    "泛化问题"
+   ]
+  },
+  {
+   "chunkId": "chunk-0010",
+   "aigcValue": 0.69,
+   "verdict": "ai",
+   "sensitivity": "medium",
+   "reason": "“全面验证所提方法的有效性与优越性”等目标表述泛化，列举式贡献；后半句交代章节安排略降风险",
+   "signals": [
+    "目标泛化",
+    "列举式"
+   ]
+  },
+  {
+   "chunkId": "chunk-0011",
+   "aigcValue": 0.21,
+   "verdict": "human",
+   "sensitivity": "low",
+   "reason": "技术描述具体，术语准确",
+   "signals": []
+  },
+  {
+   "chunkId": "chunk-0012",
+   "aigcValue": 0.09,
+   "verdict": "human",
+   "sensitivity": "low",
+   "reason": "有预实验观察和选择理由，第一人称",
+   "signals": []
+  },
+  {
+   "chunkId": "chunk-0013",
+   "aigcValue": 0.79,
+   "verdict": "ai",
+   "sensitivity": "high",
+   "reason": "教科书式概述，“至关重要”“显著提升”，没有与本文任务的联系",
+   "signals": [
+    "概述铺陈",
+    "程度副词"
+   ]
+  },
+  {
+   "chunkId": "chunk-0014",
+   "aigcValue": 0.74,
+   "verdict": "ai",
+   "sensitivity": "medium",
+   "reason": "“值得注意的是”开头，“相互补充、协同作用”“全面提升”套话",
+   "signals": [
+    "模板开头",
+    "套话"
+   ]
+  },
+  {
+   "chunkId": "chunk-0015",
+   "aigcValue": 0.24,
+   "verdict": "human",
+   "sensitivity": "low",
+   "reason": "CBAM 结构讲解具体，有卷积核尺寸等细节",
+   "signals": []
+  },
+  {
+   "chunkId": "chunk-0016",
+   "aigcValue": 0.13,
+   "verdict": "human",
+   "sensitivity": "low",
+   "reason": "指出问题并给出本数据中的比例",
+   "signals": []
+  },
+  {
+   "chunkId": "chunk-0017",
+   "aigcValue": 0.08,
+   "verdict": "human",
+   "sensitivity": "low",
+   "reason": "时间、地点、数量、标注流程都很具体",
+   "signals": []
+  },
+  {
+   "chunkId": "chunk-0018",
+   "aigcValue": 0.11,
+   "verdict": "human",
+   "sensitivity": "low",
+   "reason": "有类别数量和增强设置，并说明不用拼接增强的理由",
+   "signals": []
+  },
+  {
+   "chunkId": "chunk-0019",
+   "aigcValue": 0.83,
+   "verdict": "ai",
+   "sensitivity": "high",
+   "reason": "“重要前提和基础”“坚实可靠的数据支撑”“有益的参考”，对数据集的价值判断没有依据",
+   "signals": [
+    "价值判断",
+    "套话"
+   ]
+  },
+  {
+   "chunkId": "chunk-0020",
+   "aigcValue": 0.1,
+   "verdict": "human",
+   "sensitivity": "low",
+   "reason": "放置位置的试错过程和参数增量，第一人称",
+   "signals": []
+  },
+  {
+   "chunkId": "chunk-0021",
+   "aigcValue": 0.76,
+   "verdict": "ai",
+   "sensitivity": "high",
+   "reason": "“自适应地关注”“有效抑制”“奠定了坚实基础”，只重复效果，没有证据",
+   "signals": [
+    "效果空谈",
+    "套话"
+   ]
+  },
+  {
+   "chunkId": "chunk-0022",
+   "aigcValue": 0.63,
+   "verdict": "ai",
+   "sensitivity": "medium",
+   "reason": "损失函数介绍偏通用，“具有较强的实用价值”收尾",
+   "signals": [
+    "模板收束",
+    "概述铺陈"
+   ]
+  },
+  {
+   "chunkId": "chunk-0023",
+   "aigcValue": 0.15,
+   "verdict": "human",
+   "sensitivity": "low",
+   "reason": "超参数搜索过程和具体取值",
+   "signals": []
+  },
+  {
+   "chunkId": "chunk-0024",
+   "aigcValue": 0.12,
+   "verdict": "human",
+   "sensitivity": "low",
+   "reason": "实验环境和超参数清单，偏事实陈述",
+   "signals": []
+  },
+  {
+   "chunkId": "chunk-0025",
+   "aigcValue": 0.84,
+   "verdict": "ai",
+   "sensitivity": "high",
+   "reason": "“较好的检测效果”“良好的平衡”“有效性和先进性”，结论先行且无数字",
+   "signals": [
+    "结论空泛",
+    "价值判断"
+   ]
+  },
+  {
+   "chunkId": "chunk-0026",
+   "aigcValue": 0.09,
+   "verdict": "human",
+   "sensitivity": "low",
+   "reason": "逐项给出差值，并解释污秽类提升小的原因",
+   "signals": []
+  },
+  {
+   "chunkId": "chunk-0027",
+   "aigcValue": 0.71,
+   "verdict": "ai",
+   "sensitivity": "medium",
+   "reason": "可视化描述泛化，“进一步证明了…有效性和可靠性”",
+   "signals": [
+    "效果空谈",
+    "模板收束"
+   ]
+  },
+  {
+   "chunkId": "chunk-0028",
+   "aigcValue": 0.11,
+   "verdict": "human",
+   "sensitivity": "low",
+   "reason": "消融数据具体，还比较了 SE、ECA",
+   "signals": []
+  },
+  {
+   "chunkId": "chunk-0029",
+   "aigcValue": 0.07,
+   "verdict": "human",
+   "sensitivity": "low",
+   "reason": "误检分类计数并联系筑巢季节，像亲自看过数据",
+   "signals": []
+  },
+  {
+   "chunkId": "chunk-0030",
+   "aigcValue": 0.78,
+   "verdict": "ai",
+   "sensitivity": "high",
+   "reason": "“综上所述”开头，“新的思路”“一定的借鉴意义”总结套话",
+   "signals": [
+    "模板开头",
+    "意义总结"
+   ]
+  },
+  {
+   "chunkId": "chunk-0031",
+   "aigcValue": 0.12,
+   "verdict": "human",
+   "sensitivity": "low",
+   "reason": "不足具体，有样本数和下一步计划",
+   "signals": []
+  },
+  {
+   "chunkId": "chunk-0032",
+   "aigcValue": 0.87,
+   "verdict": "ai",
+   "sensitivity": "high",
+   "reason": "“更加广阔的发展空间”“注入新的活力”，展望全是套话",
+   "signals": [
+    "空泛展望",
+    "套话"
+   ]
+  }
+ ]
+}

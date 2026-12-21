@@ -7,11 +7,19 @@ Required visible fields:
 - Report title: `AI-check / EasyIdea 论文AI率检测报告`
 - Detection time
 - Document title
-- Author when available
+- Author when available (an empty or `unknown` author is not shown)
 - Detection type: `AIGC 写作检测`, followed by `（判断模型：…）` when the results carry a `judge`
 - AI rate, suspicious AI rate, human-writing rate
 - Suspicious AI-writing character count and total character count
-- Fragment distribution
+- Conclusion block: the AI rate as one large number (ink colour; green/red only when a target is given, with
+  `目标 ≤xx%，还差 x 个百分点` or `已达标` under it), one sentence built by the script from the numbers
+  (`共标出 N 个疑似片段（高风险 a 个、…）…`, N being the same fragment count as the passages table title), the
+  other rates and counts, and how the two rates are computed. The model never writes this sentence.
+- Fragment distribution (`疑似片段分布`): a position strip over every detectable chunk in document order (not only
+  the flagged rows), width by characters, colour and bar height by tier — not flagged (< 0.30, thin grey line),
+  低风险 0.30–0.45, 中风险 0.45–0.75, 高风险 ≥ 0.75; unjudged chunks of a partial report are dashed boxes. Chapter starts
+  are marked below, with the name, a shortened name or the chapter number, whichever fits. In HTML a block links to
+  the first row of its chunk in the passages table (`id="chunk-0001"`); no script.
 - Generation residue (`生成痕迹残留（提交前请处理）`, n 处) when the scan found any: one row per
   residue with its kind and the surrounding text; placed first, before the chapter breakdown
 - Target block (`达标差距与优先修改清单`) when `report --target` / `--chapter-target` is given: the gap,
@@ -23,7 +31,7 @@ Required visible fields:
   acknowledgements, fund/author lines, …) with its character count
 - Partial-coverage banner when `report --allow-partial` ran on incomplete results:
   `仅判断了 xx% 的正文（judged/chunks 段），本报告的比例只针对已判断的部分，未判断的段落不计入。`
-  It appears above the metric cards in HTML and PDF, and the summary JSON carries `coverage`
+  It appears above the conclusion block in HTML and PDF, and the summary JSON carries `coverage`
 - Re-check comparison (`与上次自查对比`) when `report --previous` is given: overall rate before → after,
   per-chapter before/after, resolved / remaining / new flagged passages, carried and re-judged chunk
   counts, and the note that this compares two runs of this self-check, not detector results
@@ -32,8 +40,9 @@ Required visible fields:
 - `结构提示：…` lines under the skipped-content note when the scan has `structureWarnings`
 - Repeated sentences (`前后重复表述`) when the scan found any, labelled as an in-document check
   rather than a plagiarism result
-- A table with `原文内容` and `疑似AI写作率`
-- Each suspicious row should keep `AIGC值：0.xxx` in a stable text format
+- A table with `原文内容` and `疑似AI写作率` (title `原文内容 / 疑似AI写作率（N 个片段）`)
+- Each suspicious row should keep `AIGC值：0.xxx` in a stable text format; the risk label (高/中/低风险) and a left
+  edge in the tier colour are added next to it, never instead of it
 - Reason notes may appear below the original text and must not replace the original content
 - `命中：「…」「…」` below the reason lists up to three signal excerpts that lie inside that row's text;
   Word comments carry the same line
@@ -46,10 +55,14 @@ PDF layout requirements:
 
 - Generate PDF directly with `reportlab`; do not use LibreOffice, `soffice`, Word automation, or
   DOCX-to-PDF rendering.
-- Use A4 pages with readable margins, centered report title, structured metadata block, metric cards,
-  a bounded distribution chart, repeated table headers across pages, and page-number footer.
-- Avoid absolute-position body text for the report table; long fragments must wrap naturally and
-  split across pages without overlapping the score column or footer.
+- Use A4 pages with readable margins: a small product line, the document title over an accent rule, one metadata line,
+  the conclusion block, the position strip, then the same sections as the HTML report; repeated table headers across
+  pages, and a footer with the report name, the document title and the page number (no page header).
+- Colour: one accent (title rule, links); risk colours only in the strip, the chapter bars, the passage edges and the
+  labels. There is no bold CJK face, so hierarchy comes from size and colour; the large numbers use Helvetica-Bold.
+- A section title is never left alone at the bottom of a page.
+- Avoid absolute-position body text for the report table; long fragments must wrap naturally. A passage row stays
+  on one page; only a row taller than a page is split inside, without overlapping the score column or footer.
 
 Annotated Word copy (DOCX sources, written by `report` unless `--no-annotate`):
 
