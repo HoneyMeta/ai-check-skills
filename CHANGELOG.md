@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.10.0 (2026-12-23)
+
+Old Word and WPS files no longer need to be saved as `.docx` by hand. Judging, the chunking and the rate formulas are
+unchanged; `.docx`, Markdown, LaTeX, TXT and PDF input is read exactly as before.
+
+- `scan`, `compare` and `ai_batch.py scan` accept `.doc`, `.wps`, `.rtf` and `.odt`. The new `legacy_doc.py` (standard
+  library only) converts them with a program that is already installed: on Windows Microsoft Word, then WPS, then
+  LibreOffice; on macOS and Linux LibreOffice, then macOS's own `textutil`. The next one is tried when one fails or takes
+  longer than 3 minutes.
+- The original is never opened: a temporary copy is converted, with macros disabled, to `<name>.converted.docx` next to
+  `--out` (batch: `<out-dir>/converted/<id>/`). That copy is what the scan, the annotated Word copy and a confirmed revision
+  work on. The scan JSON names both files (`sourcePath`, `convertedFrom`), the report header says which program converted the
+  paper, and a copy newer than the original is reused.
+- The format is read from the content, not the name: `.doc` files that are really RTF or HTML, and a `.docx` renamed to
+  `.doc` or `.wps`, work. Damaged files and files encrypted by a company's file protection are refused with an
+  explanation (LibreOffice would have opened them as garbage characters).
+- `textutil` drops heading styles and turns table cells into paragraphs, so its results carry the structure warning
+  `converted_without_styles` in the command output and in the report.
+- Batch: a `.doc` next to a `.docx` of the same name is listed as skipped, so no paper is counted twice; without a converter the
+  old files are listed with the reason, as before.
+- Tested with real files on Word 2010, current Word, LibreOffice 26 and `textutil`. WPS automation is implemented but was not
+  tested on a computer with WPS.
+
 ## 0.9.0 (2026-12-20)
 
 A redesigned HTML and PDF report. Judging, the chunking and the rate formulas are unchanged; summary JSON files keep the

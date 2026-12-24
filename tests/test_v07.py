@@ -140,7 +140,8 @@ def test_long_abstract_and_line_numbers_warnings():
     assert codes == {"abstract_too_long", "line_numbers_removed"}
 
 
-def test_batch_lists_old_word_files(tmp_path):
+def test_batch_lists_old_word_files_without_a_converter(tmp_path, monkeypatch):
+    monkeypatch.setattr(ai_batch, "available_converters", lambda: [])
     folder = tmp_path / "papers"
     folder.mkdir()
     (folder / "a.txt").write_text("第 1 章 绪论\n" + BODY, encoding="utf-8")

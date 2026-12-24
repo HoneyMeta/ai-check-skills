@@ -36,6 +36,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from ai_check import iter_body_paragraph_elements, paragraph_units, w_tag  # noqa: E402
+from legacy_doc import converted_name, is_legacy  # noqa: E402
 from source_formats import TEXT_SUFFIXES, latex_project_tree  # noqa: E402
 
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
@@ -706,6 +707,8 @@ def apply_replacements(
 ) -> dict[str, Any]:
     if source_docx.suffix.lower() == ".pdf":
         raise ValueError("a PDF can be checked but not revised: rewrites need the DOCX/Markdown/LaTeX/TXT source")
+    if is_legacy(source_docx):
+        raise ValueError(f"revise the converted copy instead of {source_docx.name}: pass the scan's sourcePath ({converted_name(source_docx)})")
     preview = dry_run(source_docx, replacements_path)
     if dry_run_only:
         return preview

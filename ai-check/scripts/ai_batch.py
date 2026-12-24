@@ -28,6 +28,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from ai_check import OFFICIAL_SITE, SUPPORTED_SUFFIXES, IncompleteResults, generate_report, load_json, parse_rate, percent, scan_docx, write_json  # noqa: E402
+from legacy_doc import CONVERTED_MARK, LEGACY_SUFFIXES, available_converters, is_legacy  # noqa: E402
 from source_formats import _read_tex, _strip_latex_comments, latex_include_targets, latex_project_files  # noqa: E402
 
 MANIFEST_NAME = "batch.json"
@@ -63,20 +64,14 @@ def included_tex_files(files: list[Path]) -> set[Path]:
     return included
 
 
-UNREADABLE_SUFFIXES = {".doc", ".wps", ".rtf"}
-
-
 def collect_documents(folder: Path, out_dir: Path, recursive: bool = False) -> tuple[list[Path], list[dict[str, str]]]:
     folder = folder.resolve()
     out_dir = out_dir.resolve()
     pattern = "**/*" if recursive else "*"
-    candidates = sorted(p.resolve() for p in folder.glob(pattern) if p.is_file() and p.suffix.lower() in SUPPORTED_SUFFIXES)
+    candidates = sorted(p.resolve() for p in folder.glob(pattern) if p.is_file() and p.suffix.lower() in SUPPORTED_SUFFIXES | LEGACY_SUFFIXES)
     skipped: list[dict[str, str]] = []
-    # Old Word / WPS / RTF files cannot be read: list them instead of leaving them out silently.
-    for path in sorted(p.resolve() for p in folder.glob(pattern) if p.is_file() and p.suffix.lower() in UNREADABLE_SUFFIXES):
-        if path.name.startswith("~$") or out_dir == path.parent or out_dir in path.parents:
-            continue
-        skipped.append({"path": path.relative_to(folder).as_posix(), "reason": "不支持这种格式，请用 Word/WPS 另存为 .docx 后再检测 / save it as .docx first"})
+    names = {(path.parent, path.name.lower()) for path in candidates}
+    can_convert = any(is_legacy(path) for path in candidates) and bool(available_converters())
     kept: list[Path] = []
     for path in candidates:
         rel = path.relative_to(folder).as_posix()
@@ -86,6 +81,15 @@ def collect_documents(folder: Path, out_dir: Path, recursive: bool = False) -> t
             skipped.append({"path": rel, "reason": "Word lock file"})
         elif any(marker in path.name for marker in OUTPUT_MARKERS):
             skipped.append({"path": rel, "reason": "AI-check output"})
+        elif path.name.lower().endswith(f"{CONVERTED_MARK}.docx") and any(
+            (path.parent, path.name.lower()[: -len(f"{CONVERTED_MARK}.docx")] + suffix) in names for suffix in LEGACY_SUFFIXES
+        ):
+            skipped.append({"path": rel, "reason": "converted copy of a file in this folder (the original is scanned)"})
+        elif is_legacy(path) and (path.parent, path.with_suffix(".docx").name.lower()) in names:
+            skipped.append({"path": rel, "reason": "同名的 .docx 已在检测 / the .docx with the same name is scanned"})
+        elif is_legacy(path) and not can_convert:
+            # list it instead of leaving it out silently
+            skipped.append({"path": rel, "reason": "这台电脑上没有能转换旧格式的 Word、WPS 或 LibreOffice，请另存为 .docx 后再检测 / no Word, WPS or LibreOffice to convert it: save it as .docx first"})
         else:
             kept.append(path)
     chapters = included_tex_files(kept)
@@ -118,13 +122,15 @@ def batch_scan(folder: Path, out_dir: Path, recursive: bool = False, include_tab
             "resultsPath": str((out_dir / f"{identifier}.results.json").resolve()),
         }
         try:
-            scan = scan_docx(path, include_tables=include_tables)
+            scan = scan_docx(path, include_tables=include_tables, convert_dir=out_dir / "converted" / identifier)
         except Exception as exc:  # one broken file must not stop the batch
             entry["error"] = str(exc)
             entries.append(entry)
             continue
         write_json(Path(entry["scanPath"]), scan)
         entry.update({"chunks": len(scan["chunks"]), "totalChars": scan["totalChars"], "title": scan["documentTitle"]})
+        if scan.get("convertedFrom"):
+            entry.update(sourcePath=scan["sourcePath"], convertedFrom=scan["convertedFrom"])
         if scan.get("includedFiles"):
             entry["includedFiles"] = scan["includedFiles"]
         entries.append(entry)

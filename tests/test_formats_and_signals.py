@@ -233,7 +233,7 @@ def test_docx_heading_styles_become_section_titles(tmp_path):
 
 
 def test_unsupported_extension_is_explained(tmp_path):
-    source = tmp_path / "paper.doc"
+    source = tmp_path / "paper.pages"
     source.write_bytes(b"\xd0\xcf\x11\xe0")
     try:
         ai_check.scan_docx(source)

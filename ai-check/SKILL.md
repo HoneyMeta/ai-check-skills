@@ -1,8 +1,8 @@
 ---
 name: ai-check
-description: Generate reference AI-writing-rate self-check reports for Word/DOCX, Markdown, LaTeX (including multi-file theses), TXT or text-layer PDF papers (Chinese or English academic writing, journal papers and full theses), with a per-chapter breakdown, frequent writing patterns, repeated sentences, leftover chatbot text (reply phrases, citation markers, placeholders), an optional target rate with a revision order, and a Word copy with one comment per flagged passage; check a whole folder of papers with one summary table; re-check a revised version and show what changed; and, after explicit user confirmation, apply AI-assisted revisions to a new file (Word tracked changes for DOCX, a .diff for text sources). Use when the user asks to check a paper's AI-writing rate (AI率/AIGC率), create an AI-rate PDF/HTML report, reduce AI-writing style (降AI率) based on that report, or compare a revision with the original.
+description: Generate reference AI-writing-rate self-check reports for Word (DOCX, DOC), WPS, RTF, ODT, Markdown, LaTeX (including multi-file theses), TXT or text-layer PDF papers (Chinese or English academic writing, journal papers and full theses), with a per-chapter breakdown, frequent writing patterns, repeated sentences, leftover chatbot text (reply phrases, citation markers, placeholders), an optional target rate with a revision order, and a Word copy with one comment per flagged passage; check a whole folder of papers with one summary table; re-check a revised version and show what changed; and, after explicit user confirmation, apply AI-assisted revisions to a new file (Word tracked changes for DOCX, a .diff for text sources). Use when the user asks to check a paper's AI-writing rate (AI率/AIGC率), create an AI-rate PDF/HTML report, reduce AI-writing style (降AI率) based on that report, or compare a revision with the original.
 license: MIT
-compatibility: Requires Python 3.10+ with python-docx>=1.2 and reportlab>=4; PDF input also needs pypdf (optional). No LibreOffice, Word automation or network access needed.
+compatibility: Requires Python 3.10+ with python-docx>=1.2 and reportlab>=4; PDF input also needs pypdf (optional). No network access needed. Only .doc, .wps, .rtf and .odt input needs Word, WPS or LibreOffice (or macOS textutil) for a local conversion to .docx.
 ---
 
 # AI-check
@@ -17,7 +17,8 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
   visible conversation. Bundled Python scripts only read/write DOCX, JSON, HTML/PDF, and
   deterministic text signals; they never call a model or output a probability.
 - Independent document pipeline: do not use LibreOffice, `soffice`, Office automation, DOCX-to-PDF
-  rendering, or screenshot-based document rendering for AI-check reports. DOCX is read through
+  rendering, or screenshot-based document rendering for AI-check reports. The one exception is built in: the
+  scripts convert old formats to `.docx` themselves; do not convert files by hand. DOCX is read through
   `python-docx`; PDF is produced directly with `reportlab` as selectable text.
 - Never claim alignment with CNKI, VIP, Wanfang, Turnitin, or any closed detector, and never promise
   that a revision will pass one. Say the report is for reference; schools choose their own platforms
@@ -32,7 +33,12 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
 0. If `python-docx` (>= 1.2) or `reportlab` is missing, run `python -m pip install -U "python-docx>=1.2" "reportlab>=4"`.
    For a PDF also install `pypdf` (`python -m pip install pypdf`).
 1. Run `scripts/ai_check.py scan <file> --out <scan.json>` to extract chunks in document order.
-   `<file>` may be `.docx`, `.md`, `.tex`, `.txt` or `.pdf` (ask the user to save `.doc` as `.docx`).
+   `<file>` may be `.docx`, `.doc`, `.wps`, `.rtf`, `.odt`, `.md`, `.tex`, `.txt` or `.pdf`.
+   `.doc`, `.wps`, `.rtf` and `.odt` are converted to `<name>.converted.docx` next to `--out` with the Word, WPS or
+   LibreOffice on this computer (it can take a minute); the original is not touched. The output then has `convertedFrom`
+   and `sourcePath`, the converted copy: use that `sourcePath` for `annotate` and for revisions. If the conversion
+   fails, pass the message on: the user should save the file as `.docx`. With the warning `converted_without_styles`
+   (macOS textutil) headings and tables are lost: tell the user the chapter figures are unreliable.
    Word heading styles and outline levels, Markdown `#` levels, LaTeX `\chapter`/`\section`/
    `\subsection`, and numbered headings (`第一章`, `一、`/`（一）`, `1.1`, `Chapter 3`) set each
    chunk's `chapterTitle` and `sectionPath` (chapter › subsection), so chunks never mix chapters.

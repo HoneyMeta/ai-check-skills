@@ -22,14 +22,13 @@ rewrites only after you confirm.</p>
 </div>
 
 > [!TIP]
-> **New in v0.9**: a redesigned report. It opens with one big AI-rate number and a one-sentence conclusion, then a
-> position strip that shows where in the paper the flagged passages are and how risky they are; chapter rates become bars
-> and each passage is coloured by risk. HTML and PDF share one layout, and in HTML a block in the strip jumps to its
-> passage. Judging and the rate formula are unchanged. [Read more →](#-new-in-v09)
+> **New in v0.10**: `.doc`, `.wps`, `.rtf` and `.odt` papers can be checked directly, without saving them as `.docx` first. The
+> script converts a copy with the Word, WPS or LibreOffice that is already installed; the original is never opened or
+> changed. Folders of papers work the same way. [Read more →](#-new-in-v010)
 
 AI-check Skills is an open-source agent skill (Codex, Claude Code, OpenCode, …) for AI-writing
 self-check reports, AI-writing style reduction, and cleanup of repeated sentences in academic papers.
-It reads Word/DOCX, Markdown, LaTeX, TXT or text-layer PDF, generates a polished, selectable-text PDF/HTML report, and
+It reads Word (DOCX, DOC), WPS, Markdown, LaTeX, TXT or text-layer PDF, generates a polished, selectable-text PDF/HTML report, and
 applies confirmed revisions to a new file only after user approval. It is a writing-quality tool: it
 points at template-like, vague or unsupported sentences so you can make them specific. It does not
 promise to pass any detector.
@@ -135,8 +134,9 @@ Check only chapters 3 and 4.
 
 ## 🧭 Independent pipeline
 
-AI-check Skills does not require LibreOffice, `soffice`, Microsoft Word automation, DOCX-to-PDF
-rendering, or screenshot rendering.
+Checking DOCX, Markdown, LaTeX, TXT and PDF and writing the report need neither Word nor LibreOffice, and there is no
+DOCX-to-PDF or screenshot rendering. Only the old formats `.doc`, `.wps`, `.rtf` and `.odt` are first converted to
+`.docx` with the Word, WPS or LibreOffice on the computer.
 
 - DOCX parsing and rewriting: `python-docx`
 - PDF report generation: `reportlab`
@@ -144,6 +144,24 @@ rendering, or screenshot rendering.
 
 The scripts do not call AI models and do not produce a final AI probability by themselves. The AI
 assistant remains responsible for judgment and rewriting so the user can see the reasoning.
+
+## 🆕 New in v0.10
+
+Papers in old formats can be checked directly. Judging and the rate formula are unchanged, and `.docx` and the other
+formats are read exactly as before.
+
+- **`.doc`, `.wps`, `.rtf`, `.odt`**: Windows tries Microsoft Word, WPS and LibreOffice in that order; macOS and Linux use
+  LibreOffice, and macOS can fall back to its own `textutil`. When none is installed, the message asks for a `.docx`.
+- **The original stays untouched**: a copy is converted, with macros disabled, to `paper.converted.docx` next to the scan
+  result. The annotated Word copy and confirmed revisions work on that file, and the report header names the original and
+  the program that converted it.
+- **Format by content**: `.doc` files that are really RTF or HTML and renamed `.docx` files work. Damaged files and files
+  encrypted by a company's file protection are refused with the reason instead of being checked as garbage characters.
+- **Batch**: old files in the folder are checked too; when a `.docx` with the same name is there, only that one is.
+- `textutil` drops heading styles and tables, so the report warns that chapter figures may be wrong and suggests saving
+  the paper as `.docx` in Word, WPS or Pages.
+- Tested with real files on Word 2010, current Word, LibreOffice and `textutil`. The WPS conversion is written but has not
+  been tried on a computer with WPS yet; please open an issue if it fails.
 
 ## 🆕 New in v0.9
 
@@ -160,7 +178,8 @@ A redesigned report; judging and the rate formula are unchanged.
   is taller than a page; an empty author no longer prints "unknown".
 - New example [examples/insulator-demo](examples/insulator-demo), which produced the README screenshot.
 
-## 🆕 New in v0.8
+<details>
+<summary><b>New in v0.8</b></summary>
 
 This release fixes reading, not judging. On 20 open-access papers, each scanned as LaTeX and as PDF, the old version read
 7 of 40 wrongly; all 7 are right now. The chunks of 64 local documents that already worked are unchanged.
@@ -178,6 +197,8 @@ This release fixes reading, not judging. On 20 open-access papers, each scanned 
   (for example, when it is all pictures or text boxes).
 - The rate of a paper that had one of these problems will differ from the old version. With `--previous`, unchanged
   passages keep their earlier judgment and only the recovered ones need a new one.
+
+</details>
 
 <details>
 <summary><b>New in v0.7</b></summary>

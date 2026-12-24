@@ -21,12 +21,11 @@
 </div>
 
 > [!TIP]
-> **v0.9 更新**：报告重新设计。开头一个 AI 率大数字和一句话结论，下面一条“全文位置条”标出疑似片段在全文哪里、
-> 有多可疑；章节分布改成比例条，原文表每段按风险上色。HTML 和 PDF 版式一致，HTML 里点色块能跳到对应原文。
-> 判断标准和 AI 率算法都没变。[看详情 →](#-最近更新)
+> **v0.10 更新**：`.doc`、`.wps`、`.rtf`、`.odt` 可以直接检测，不用先手动另存为 `.docx`。脚本调用电脑上已装的 Word、WPS 或
+> LibreOffice 转出一份副本再检测，原文件不会被打开或改动；批量检测文件夹时也一样。[看详情 →](#-最近更新)
 
 AI-check Skills 是一个面向 Codex、Claude Code、OpenCode 等 AI 编程助手的开源 Skill，用于
-Word/DOCX、Markdown、LaTeX、PDF 论文的 AI 率自查报告、降低 AI 写作痕迹、前后重复表述清理与确认后改写。
+Word（DOCX、DOC）、WPS、Markdown、LaTeX、PDF 论文的 AI 率自查报告、降低 AI 写作痕迹、前后重复表述清理与确认后改写。
 它是写作质量自查工具：帮你找到模板化、空泛、缺数据的句子并改具体，不承诺"通过"任何检测平台。
 
 > 该功能是 [EasyIdea 科研工作台](https://honeymeta.com/easyidea) 的一小部分。如果你需要完整
@@ -148,7 +147,8 @@ AI 助手会读取文档，生成可解释的片段信号，并输出：
 
 ### 独立 DOCX/PDF 管线
 
-AI-check Skills 不依赖 LibreOffice、`soffice`、Microsoft Word 自动化、DOCX 转 PDF 渲染或截图渲染。
+检测 DOCX、Markdown、LaTeX、TXT、PDF 和生成报告都不需要 Word、LibreOffice，也不做 DOCX 转 PDF 或截图渲染。
+只有 `.doc`、`.wps`、`.rtf`、`.odt` 这些旧格式，要用电脑上已装的 Word、WPS 或 LibreOffice 先转成 `.docx`。
 
 - DOCX 解析和写回：`python-docx`
 - PDF 报告生成：`reportlab`
@@ -174,6 +174,19 @@ AI-check Skills 不依赖 LibreOffice、`soffice`、Microsoft Word 自动化、D
 
 ## 🆕 最近更新
 
+**v0.10**
+
+旧格式的论文可以直接检测了。判断标准和 AI 率算法没变，`.docx` 等原来就支持的格式读法也没变。
+
+- **支持 `.doc`、`.wps`、`.rtf`、`.odt`**：Windows 上依次尝试 Microsoft Word、WPS、LibreOffice，macOS / Linux 上用 LibreOffice，
+  macOS 还可以用系统自带的 `textutil`。一个失败就换下一个，都没有时会提示另存为 `.docx`。
+- **不动原文件**：先复制一份再转换（禁用宏），得到 `论文.converted.docx`，放在扫描结果旁边。批注版 Word 和确认后的改写都基于这份副本，
+  报告开头会写明原稿是哪个文件、用什么转换的。
+- **按内容认格式**：后缀是 `.doc`、其实是 RTF 或网页的文件，以及改了后缀的 `.docx`，都能读。损坏的文件和被公司加密软件加密的文件会直接说明原因，不会当成乱码去检测。
+- **批量检测**：文件夹里的旧格式文件一起检测；同名的 `.docx` 已经在时只检测 `.docx`，不会重复算。
+- `textutil` 不保留标题样式和表格，用它转换时报告里会提示章节分布可能不准，建议用 Word、WPS 或 Pages 另存为 `.docx`。
+- 在 Word 2010、新版 Word、LibreOffice 和 `textutil` 上用真实文件测过；WPS 的转换写好了，但还没在装了 WPS 的电脑上实测，有问题请提 issue。
+
 **v0.9**
 
 报告重新设计，判断标准和 AI 率算法都没变。
@@ -186,7 +199,8 @@ AI-check Skills 不依赖 LibreOffice、`soffice`、Microsoft Word 自动化、D
   没有中文粗体也靠字号和颜色分层次。
 - 新增示例 [examples/insulator-demo](examples/insulator-demo)：README 截图就是用它生成的。
 
-**v0.8**
+<details>
+<summary><b>v0.8</b></summary>
 
 这一版只修读取问题，不改判断标准。用 20 篇公开论文的 LaTeX 和 PDF 各测一遍，旧版有 7/40 次读错正文，现在都对了；
 64 份原来就读得对的本地文档，切分结果完全不变。
@@ -200,6 +214,8 @@ AI-check Skills 不依赖 LibreOffice、`soffice`、Microsoft Word 自动化、D
   每章各有一个 `\printbibliography` 的论文，请加上这个参数。
 - **小改进**：报告标题不再带 `\vspace` 之类的排版命令；文件里没有可检测的正文时（文字在图片或文本框里）会提示。
 - 有上面这些问题的论文，AI 率会和旧版不同。用 `--previous` 复查时，没变的段落沿用旧判断，只需要判断恢复出来的段落。
+
+</details>
 
 <details>
 <summary><b>v0.7</b></summary>

@@ -17,6 +17,7 @@ import math
 import os
 import re
 import sys
+import tempfile
 import unicodedata
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -27,6 +28,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from legacy_doc import convert_to_docx, is_legacy, original_stem  # noqa: E402
 from source_formats import HEADING_MARK, TEXT_SUFFIXES, heading_mark, parse_heading, read_text_source  # noqa: E402
 
 
@@ -1445,7 +1447,7 @@ def read_source_text(path: Path, include_tables: bool = False) -> tuple[str, dic
         from pdf_source import read_pdf_text
 
         return read_pdf_text(path)
-    raise ValueError(f"unsupported file type {suffix or '(none)'}; use .docx, .md, .tex, .txt or .pdf (save .doc as .docx first)")
+    raise ValueError(f"unsupported file type {suffix or '(none)'}; use .docx, .doc, .wps, .rtf, .odt, .md, .tex, .txt or .pdf")
 
 
 SKIPPED_LABELS = {
@@ -1592,7 +1594,9 @@ def find_generation_residue(paragraphs: list[str], source_format: str = "") -> l
     return found
 
 
-def structure_warnings(chunks: list[dict[str, Any]], extraction: dict[str, Any] | None = None, unclosed: list[str] | None = None) -> list[dict[str, str]]:
+def structure_warnings(
+    chunks: list[dict[str, Any]], extraction: dict[str, Any] | None = None, unclosed: list[str] | None = None, converted: dict[str, Any] | None = None
+) -> list[dict[str, str]]:
     """Signs that headings were not recognised, so chapter figures in the report may be wrong."""
     warnings: list[dict[str, str]] = []
     if not chunks:
@@ -1617,6 +1621,8 @@ def structure_warnings(chunks: list[dict[str, Any]], extraction: dict[str, Any] 
     removed = int((extraction or {}).get("lineNumbersRemoved") or 0)
     if removed:
         warnings.append({"code": "line_numbers_removed", "message": f"PDF 每行带行号，已去掉 {removed} 个行号。/ Removed {removed} margin line numbers from the PDF."})
+    if (converted or {}).get("lossy"):
+        warnings.append({"code": "converted_without_styles", "message": "原稿是用 macOS 自带的 textutil 转成 .docx 的，标题样式和表格没有保留：章节分布可能不准，表格里的字也算进了正文。请用 Word、WPS 或 Pages 另存为 .docx 后重测。/ Converted with textutil, which drops heading styles and tables; save the paper as .docx in Word, WPS or Pages for reliable chapter figures."})
     return warnings
 
 
@@ -1632,8 +1638,19 @@ def scan_docx(
     exclude_sections: list[str] | None = None,
     previous: dict[str, Any] | None = None,
     previous_results: Any | None = None,
+    convert_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Scan a DOCX, Markdown, LaTeX, TXT or PDF file (the name is kept for backwards compatibility)."""
+    """Scan a DOCX, Markdown, LaTeX, TXT or PDF file (the name is kept for backwards compatibility).
+
+    .doc, .wps, .rtf and .odt are converted to `<name>.converted.docx` in ``convert_dir`` (default: next to the
+    source) and that copy is scanned: it becomes ``sourcePath``, and ``convertedFrom`` names the original.
+    """
+    original = path
+    converted: dict[str, Any] | None = None
+    if is_legacy(path):
+        result = convert_to_docx(path, convert_dir or path.resolve().parent)
+        path = Path(result["path"])
+        converted = {"path": result["original"], "converter": result["converter"], "lossy": result["lossy"]}
     text, metadata = read_source_text(path, include_tables=include_tables)
     skipped: dict[str, dict[str, Any]] = {}
     chunks = build_chunks(
@@ -1652,6 +1669,8 @@ def scan_docx(
         extra["missingIncludes"] = list(metadata["missingIncludes"])
     if metadata.get("extraction"):
         extra["extraction"] = metadata["extraction"]
+    if converted:
+        extra["convertedFrom"] = converted
     recheck: dict[str, Any] | None = None
     if previous is not None:
         recheck = carry_over(chunk_dicts, previous, previous_results)
@@ -1662,7 +1681,7 @@ def scan_docx(
         "sourcePath": str(path.resolve()),
         "sourceFormat": path.suffix.lower().lstrip("."),
         "documentTitle": summarize_title(
-            path, text, explicit_title=title, metadata_title=metadata.get("title"), running_title=(metadata.get("extraction") or {}).get("runningTitle")
+            original, text, explicit_title=title, metadata_title=metadata.get("title"), running_title=(metadata.get("extraction") or {}).get("runningTitle")
         ),
         "author": author or metadata.get("author") or "unknown",
         "createdAt": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -1675,7 +1694,7 @@ def scan_docx(
         ],
         "internalRepetition": find_internal_repetition(chunk_dicts),
         "generationResidue": find_generation_residue(normalize_paragraphs(text), path.suffix.lower().lstrip(".")),
-        "structureWarnings": structure_warnings(chunk_dicts, metadata.get("extraction"), metadata.get("unclosedEnvironments")),
+        "structureWarnings": structure_warnings(chunk_dicts, metadata.get("extraction"), metadata.get("unclosedEnvironments"), converted),
     }
     if recheck is not None:
         data["recheck"] = {
@@ -2727,6 +2746,15 @@ HTML_STYLE = """
 """
 
 
+def converted_label(scan: dict[str, Any]) -> str:
+    """`论文.doc（用 Word 转成 .docx）` for a scan of a converted old-format file, else ""."""
+    info = scan.get("convertedFrom") or {}
+    if not info.get("path"):
+        return ""
+    tool = str(info.get("converter") or "")
+    return Path(str(info["path"]).replace("\\", "/")).name + (f"（用 {tool} 转成 .docx）" if tool and tool != "copy" else "（转成 .docx 检测）")
+
+
 def render_html(scan: dict[str, Any], rows: list[dict[str, Any]], summary: dict[str, Any]) -> str:
     detection_time = datetime.now().strftime("%Y-%m-%d %H:%M")
     title = str(scan.get("documentTitle") or "untitled")
@@ -2737,6 +2765,8 @@ def render_html(scan: dict[str, Any], rows: list[dict[str, Any]], summary: dict[
     meta.append(f"检测时间 <b>{html.escape(detection_time)}</b>")
     meta.append("检测类型 <b>AIGC 写作检测" + (f"（判断模型：{html.escape(str(summary['judge']))}）" if summary.get("judge") else "") + "</b>")
     meta.append(f"检测字数 <b>{summary['totalChars']}</b>")
+    if converted_label(scan):
+        meta.append(f"原稿 <b>{html.escape(converted_label(scan))}</b>")
     goal, rate_color = target_status(summary)
     banner = coverage_banner(summary)
     table_rows = []
@@ -3035,6 +3065,8 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
         meta.append(("检测时间", datetime.now().strftime("%Y-%m-%d %H:%M")))
         meta.append(("检测类型", "AIGC 写作检测" + (f"（判断模型：{summary['judge']}）" if summary.get("judge") else "")))
         meta.append(("检测字数", str(summary["totalChars"])))
+        if converted_label(scan):
+            meta.append(("原稿", converted_label(scan)))
         story: list[Any] = [
             para("AI-check / EasyIdea 论文AI率检测报告", eyebrow_style),
             Spacer(1, 1.5 * mm),
@@ -3230,7 +3262,7 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
 
 
 def annotated_docx_name(source: Path) -> str:
-    return f"{source.stem}.AI-check-comments.docx"
+    return f"{original_stem(source)}.AI-check-comments.docx"
 
 
 def generate_report(
@@ -3354,8 +3386,8 @@ def compare_scans(before: dict[str, Any], after: dict[str, Any]) -> dict[str, An
     if new["internalRepetition"] > old["internalRepetition"]:
         warnings.append("前后重复表述变多。")
     return {
-        "before": {key: value for key, value in old.items() if key != "riskSignals"} | {"sourcePath": before.get("sourcePath")},
-        "after": {key: value for key, value in new.items() if key != "riskSignals"} | {"sourcePath": after.get("sourcePath")},
+        "before": {key: value for key, value in old.items() if key != "riskSignals"} | {"sourcePath": (before.get("convertedFrom") or before).get("path") or before.get("sourcePath")},
+        "after": {key: value for key, value in new.items() if key != "riskSignals"} | {"sourcePath": (after.get("convertedFrom") or after).get("path") or after.get("sourcePath")},
         "signalChanges": changes,
         "warnings": warnings,
         "note": "脚本信号对比，仅用于检查改写是否真正去掉了模板化写法；不是任何检测平台的分数。",
@@ -3365,7 +3397,10 @@ def compare_scans(before: dict[str, Any], after: dict[str, Any]) -> dict[str, An
 def load_or_scan(path: Path, include_tables: bool = False) -> dict[str, Any]:
     if path.suffix.lower() == ".json":
         return load_json(path)
-    return scan_docx(path, include_tables=include_tables)
+    if not is_legacy(path):
+        return scan_docx(path, include_tables=include_tables)
+    with tempfile.TemporaryDirectory(prefix="ai-check-") as folder:  # only the signals are compared: leave no copy behind
+        return scan_docx(path, include_tables=include_tables, convert_dir=Path(folder))
 
 
 def command_compare(args: argparse.Namespace) -> int:
@@ -3457,6 +3492,7 @@ def command_scan(args: argparse.Namespace) -> int:
         exclude_sections=args.exclude_section,
         previous=previous,
         previous_results=previous_results,
+        convert_dir=Path(args.out).resolve().parent if args.out else None,
     )
     carried_path = ""
     recheck = data.get("recheck")
@@ -3480,7 +3516,9 @@ def command_scan(args: argparse.Namespace) -> int:
     }
     if data.get("structureWarnings"):
         brief["structureWarnings"] = [item["message"] for item in data["structureWarnings"]]
-    for key in ("includedFiles", "missingIncludes", "extraction"):
+    if data.get("convertedFrom"):
+        brief["sourcePath"] = data["sourcePath"]
+    for key in ("convertedFrom", "includedFiles", "missingIncludes", "extraction"):
         if data.get(key):
             brief[key] = data[key]
     if recheck is not None:
@@ -3545,8 +3583,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="AI-check deterministic DOCX scanner and report generator")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    scan = sub.add_parser("scan", help="read DOCX/Markdown/LaTeX/TXT/PDF and write chunk/traceFeatures JSON")
-    scan.add_argument("docx", help="source .docx, .md, .tex, .txt or .pdf path")
+    scan = sub.add_parser("scan", help="read DOCX/DOC/WPS/RTF/ODT/Markdown/LaTeX/TXT/PDF and write chunk/traceFeatures JSON")
+    scan.add_argument("docx", help="source .docx, .doc, .wps, .rtf, .odt, .md, .tex, .txt or .pdf path (old formats are converted next to --out first)")
     scan.add_argument("--out", help="output scan JSON path")
     scan.add_argument("--title", help="override document title")
     scan.add_argument("--author", help="override author")
