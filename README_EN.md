@@ -22,9 +22,8 @@ rewrites only after you confirm.</p>
 </div>
 
 > [!TIP]
-> **New in v0.10**: `.doc`, `.wps`, `.rtf` and `.odt` papers can be checked directly, without saving them as `.docx` first. The
-> script converts a copy with the Word, WPS or LibreOffice that is already installed; the original is never opened or
-> changed. Folders of papers work the same way. [Read more →](#-new-in-v010)
+> **New in v0.11**: reports in English. The HTML and PDF report, the comments in the Word copy and the batch summary follow
+> the language in which the assistant writes its reasons, or the one you ask for. [Read more →](#-new-in-v011)
 
 AI-check Skills is an open-source agent skill (Codex, Claude Code, OpenCode, …) for AI-writing
 self-check reports, AI-writing style reduction, and cleanup of repeated sentences in academic papers.
@@ -43,9 +42,10 @@ and one-click accept/reject, download EasyIdea: https://honeymeta.com/easyidea
 
 ## 📸 Report preview
 
-![AI-check report preview](docs/assets/ai-check-report-preview.png?v=20261220)
+![AI-check report preview](docs/assets/ai-check-report-preview-en.png?v=20261227)
 
-The screenshot comes from [examples/insulator-demo](examples/insulator-demo) (a fictional thesis); you can generate it yourself.
+The screenshot comes from [examples/load-forecast-en](examples/load-forecast-en) (a fictional paper); you can generate it
+yourself. A Chinese report looks [like this](docs/assets/ai-check-report-preview.png).
 
 ## 📦 Install
 
@@ -91,7 +91,8 @@ Check only chapters 3 and 4.
 - Reads `.docx`, `.md`, `.tex`, `.txt` and `.pdf` in document order (DOCX content controls included, tables
   skipped by default; Markdown code blocks/tables and LaTeX comments, floats, display math and the
   bibliography are skipped; PDFs need a text layer, running headers, footers and page numbers are removed
-  and wrapped lines rejoined, scanned PDFs are refused). Works for Chinese and English papers.
+  and wrapped lines rejoined, scanned PDFs are refused). Works for Chinese and English papers,
+  with the report in either language.
 - Understands thesis and journal layouts: Word heading styles and outline levels, Markdown `#` levels,
   LaTeX `\chapter`/`\section`, and numbered headings (`第一章`, `一、`, `（一）`, `1.1`, `Chapter 3`) give each
   passage its chapter › section. Appendix, originality declaration, publications during study,
@@ -145,6 +146,21 @@ DOCX-to-PDF or screenshot rendering. Only the old formats `.doc`, `.wps`, `.rtf`
 The scripts do not call AI models and do not produce a final AI probability by themselves. The AI
 assistant remains responsible for judgment and rewriting so the user can see the reasoning.
 
+## 🆕 New in v0.11
+
+Reports in English. Judging and the rate formula are unchanged, and so is the content of Chinese reports.
+
+- **HTML, PDF, the annotated Word copy and the batch summary** have an English version: titles, notes, signal names, the
+  section breakdown and the revision order. An English paper no longer gets a Chinese report.
+- **The language follows the assistant's reasons**, so a report never mixes two. Talk to it in English and the report is in
+  English.
+- **Or choose it**: ask for "an English report", or pass `--lang en` or `--lang zh`. This switches the report's own texts;
+  reasons that are already written are not translated, so ask the assistant to rewrite them.
+- A re-check compares two reports even when their languages differ.
+- English text wraps between words, quotes are not cut inside a word, and in the PDF the risk tag is centred over the value.
+- New example [examples/load-forecast-en](examples/load-forecast-en), which produced the screenshot above. The tests now run
+  on Windows, macOS and Linux.
+
 ## 🆕 New in v0.10
 
 Papers in old formats can be checked directly. Judging and the rate formula are unchanged, and `.docx` and the other
@@ -163,7 +179,8 @@ formats are read exactly as before.
 - Tested with real files on Word 2010, current Word, LibreOffice and `textutil`. The WPS conversion is written but has not
   been tried on a computer with WPS yet; please open an issue if it fails.
 
-## 🆕 New in v0.9
+<details>
+<summary><b>New in v0.9</b></summary>
 
 A redesigned report; judging and the rate formula are unchanged.
 
@@ -177,6 +194,8 @@ A redesigned report; judging and the rate formula are unchanged.
 - **PDF matches HTML**: section titles never sit alone at the bottom of a page; a passage splits inside only when it
   is taller than a page; an empty author no longer prints "unknown".
 - New example [examples/insulator-demo](examples/insulator-demo), which produced the README screenshot.
+
+</details>
 
 <details>
 <summary><b>New in v0.8</b></summary>

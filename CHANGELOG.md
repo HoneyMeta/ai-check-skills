@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.11.0 (2026-12-27)
+
+Reports in English. Judging, the chunking and the rate formulas are unchanged, and Chinese reports say the same as before.
+
+- The HTML report, the PDF, the comments in the annotated Word copy and the batch summary (HTML and CSV) have an English
+  version: titles, notes, signal names, the breakdown per section, the revision order, the comparison with the last check, and
+  warnings.
+- The report language follows the language of the assistant's `reason` texts, so a report never mixes two; without any reason it
+  is the language of the paper. `--lang zh|en` for `report`, `annotate` and `ai_batch.py report` forces one. The reasons
+  themselves are not translated. The batch summary is in English only when every report in it is.
+- The summary JSON has `reportLanguage`. Scan, results and summary files keep their labels, so `--previous` works across
+  languages and with files from earlier versions.
+- English text wraps between words in the PDF and uses a Latin font when one is installed (Arial, Liberation Sans, DejaVu Sans).
+  The words behind a signal are cut between words, at most 72 characters instead of 36; Chinese ones are unchanged.
+- PDF, both languages: the risk tag is centred over the value, and the title of the passages table is no longer left alone at
+  the bottom of a page.
+- `examples/load-forecast-en`: a fictional English paper with judgments; the English README shows its report.
+- Tests run on GitHub (Windows, macOS, Linux; Python 3.10 and 3.13).
+
 ## 0.10.0 (2026-12-23)
 
 Old Word and WPS files no longer need to be saved as `.docx` by hand. Judging, the chunking and the rate formulas are

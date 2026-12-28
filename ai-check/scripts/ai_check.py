@@ -29,6 +29,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from legacy_doc import convert_to_docx, is_legacy, original_stem  # noqa: E402
+from report_lang import L, T, excerpt, is_latin, join, language, one_language, pick, using  # noqa: E402
 from source_formats import HEADING_MARK, TEXT_SUFFIXES, heading_mark, parse_heading, read_text_source  # noqa: E402
 
 
@@ -54,6 +55,10 @@ OFFICIAL_SITE = "https://honeymeta.com/easyidea/"
 DETECTION_SCOPE = (
     "ChatGPT/GPT、Claude、Gemini、DeepSeek、通义千问 Qwen、豆包、Kimi、智谱 GLM、文心一言、"
     "腾讯元宝/混元、MiniMax、讯飞星火、Grok 等大模型生成或润色的文本（包括但不限于）"
+)
+DETECTION_SCOPE_EN = (
+    "text generated or polished by large language models such as ChatGPT/GPT, Claude, Gemini, DeepSeek, Qwen, Doubao, Kimi, GLM, "
+    "ERNIE Bot, Tencent Yuanbao/Hunyuan, MiniMax, iFlytek Spark and Grok"
 )
 
 
@@ -341,8 +346,13 @@ EXAMPLE_LIMIT = 36
 
 
 def signal_excerpt(text: str) -> str:
-    """At most 36 characters of the matched words: the start and end of a longer match."""
+    """At most 36 characters of the matched words (English: 72, cut between words): the start and end of a longer match."""
     one = re.sub(r"\s+", " ", text or "").strip()
+    if is_latin(one) and " " in one:
+        if len(one) <= 2 * EXAMPLE_LIMIT:
+            return one
+        head, tail = one[:35], one[-35:]
+        return f"{head.rsplit(' ', 1)[0]}…{tail.split(' ', 1)[-1]}"
     return one if len(one) <= EXAMPLE_LIMIT else f"{one[:16]}…{one[-16:]}"
 
 
@@ -1850,11 +1860,13 @@ def delta_summary(previous: dict[str, Any], summary: dict[str, Any]) -> dict[str
     before_chapters = previous.get("chapterRates") or {}
     after_chapters = summary.get("chapterRates") or {}
     labels = list(after_chapters) + [label for label in before_chapters if label not in after_chapters]
-    note = "两次自查之间的对比，只说明本工具判断的变化；不是任何检测平台的结果。"
+    note = L("两次自查之间的对比，只说明本工具判断的变化；不是任何检测平台的结果。",
+             "This compares two runs of this self-check and only shows how its own judgments changed; it is not the result of any detection platform.")
     judge_before, judge_after = str(previous.get("judge") or ""), str(summary.get("judge") or "")
     judge_changed = bool(judge_before and judge_after and judge_before != judge_after)
     if judge_changed:
-        note += f"两次判断的模型不同（{judge_before} → {judge_after}），数值变化可能部分来自判断者不同。"
+        note += L(f"两次判断的模型不同（{judge_before} → {judge_after}），数值变化可能部分来自判断者不同。",
+                  f" The two runs were judged by different models ({judge_before} → {judge_after}), which may explain part of the change.")
     return {
         "previousAiRate": previous.get("aiRate"),
         "previousJudge": judge_before,
@@ -1909,7 +1921,9 @@ def hits_html(row: dict[str, Any]) -> str:
 
 
 def hits_text(hits: list[str]) -> str:
-    return "命中：" + "".join(f"「{hit}」" for hit in hits) if hits else ""
+    if not hits:
+        return ""
+    return L("命中：" + "".join(f"「{hit}」" for hit in hits), "Matched: " + ", ".join(f"“{hit}”" for hit in hits))
 
 
 def chunk_to_dict(chunk: Chunk) -> dict[str, Any]:
@@ -2205,7 +2219,7 @@ def target_plan(rows: list[dict[str, Any]], summary: dict[str, Any], target: flo
             {
                 "chunkId": chunk_id,
                 "chapter": chapter_label(chunk),
-                "excerpt": re.sub(r"\s+", " ", str(chunk.get("text") or "")).strip()[:40],
+                "excerpt": excerpt(str(chunk.get("text") or "")),
                 "chars": 0,
                 "aigcValue": value,
                 "weighted": 0.0,
@@ -2273,7 +2287,8 @@ def target_plan(rows: list[dict[str, Any]], summary: dict[str, Any], target: flo
             "excessRate": round(max(0.0, rate - target), 4) if target is not None else 0.0,
             "chaptersOverTarget": over,
             "rateAfterPlan": round(max(0.0, current), 4),
-            "note": "估算：假设清单中的段落改写后不再被标出（AIGC 值 < 0.30）。只针对本工具的参考值，不代表任何检测平台的结果。",
+            "note": L("估算：假设清单中的段落改写后不再被标出（AIGC 值 < 0.30）。只针对本工具的参考值，不代表任何检测平台的结果。",
+                      "An estimate: it assumes that the listed passages are no longer flagged after revision (AIGC value < 0.30). It is about this tool's reference value only, not the result of any detection platform."),
         },
         "revisionPlan": plan,
     }
@@ -2294,23 +2309,31 @@ def judgment_warnings(scan: dict[str, Any], results: list[Result]) -> list[dict[
             strong.append(result.chunkId)
         if (result.verdict == "human" and result.aigcValue >= 0.45) or (result.verdict == "ai" and result.aigcValue < 0.45):
             mismatch.append(result.chunkId)
-    shown = lambda ids: "、".join(ids[:10]) + (f" 等 {len(ids)} 段" if len(ids) > 10 else "")  # noqa: E731
+    shown = lambda ids: join(ids[:10]) + (L(f" 等 {len(ids)} 段", f" and others ({len(ids)} in all)") if len(ids) > 10 else "")  # noqa: E731
     warnings: list[dict[str, Any]] = []
     if few:
-        warnings.append({"kind": "high_value_few_signals", "chunkIds": few, "message": f"{shown(few)}：AIGC 值 ≥ 0.70，但理由为空或信号少于两个。补上具体理由和信号，或降低数值。"})
+        warnings.append({"kind": "high_value_few_signals", "chunkIds": few, "message": L(
+            f"{shown(few)}：AIGC 值 ≥ 0.70，但理由为空或信号少于两个。补上具体理由和信号，或降低数值。",
+            f"{shown(few)}: AIGC value ≥ 0.70 but no reason or fewer than two signals. Add a concrete reason and signals, or lower the value.")})
     if strong:
         warnings.append(
-            {"kind": "high_value_strong_evidence", "chunkIds": strong, "message": f"{shown(strong)}：AIGC 值 ≥ 0.70，但脚本没找到风险信号，却有三种以上具体证据（引用、数据、方法名等）。请复核。"}
+            {"kind": "high_value_strong_evidence", "chunkIds": strong, "message": L(
+                f"{shown(strong)}：AIGC 值 ≥ 0.70，但脚本没找到风险信号，却有三种以上具体证据（引用、数据、方法名等）。请复核。",
+                f"{shown(strong)}: AIGC value ≥ 0.70, but the script found no risk signal and at least three kinds of concrete evidence (citations, data, method names …). Check again.")}
         )
     if len(results) >= 10:
         values = [result.aigcValue for result in results]
         common = max(set(values), key=values.count)
         if values.count(common) / len(values) >= 0.8:
             warnings.append(
-                {"kind": "flat_values", "chunkIds": [], "message": f"{values.count(common)}/{len(values)} 段都给了同一个值 {common}：像是没有逐段判断。请确认每段都读过；各段情况确实相近时可以忽略。"}
+                {"kind": "flat_values", "chunkIds": [], "message": L(
+                    f"{values.count(common)}/{len(values)} 段都给了同一个值 {common}：像是没有逐段判断。请确认每段都读过；各段情况确实相近时可以忽略。",
+                    f"{values.count(common)}/{len(values)} chunks have the same value {common}, as if they had not been judged one by one. Make sure every chunk was read; ignore this if they really are alike.")}
             )
     if mismatch:
-        warnings.append({"kind": "verdict_value_mismatch", "chunkIds": mismatch, "message": f"{shown(mismatch)}：verdict 与 AIGC 值不一致（human 却 ≥ 0.45，或 ai 却 < 0.45）。"})
+        warnings.append({"kind": "verdict_value_mismatch", "chunkIds": mismatch, "message": L(
+            f"{shown(mismatch)}：verdict 与 AIGC 值不一致（human 却 ≥ 0.45，或 ai 却 < 0.45）。",
+            f"{shown(mismatch)}: verdict and AIGC value disagree (human but ≥ 0.45, or ai but < 0.45).")})
     return warnings
 
 
@@ -2329,26 +2352,33 @@ def coverage_banner(summary: dict[str, Any]) -> str:
     cover = summary.get("coverage") or {}
     if not cover or cover.get("complete", True):
         return ""
-    return (
-        f"仅判断了 {percent(float(cover.get('ratio') or 0))} 的正文（{cover.get('judged')}/{cover.get('chunks')} 段），"
-        "本报告的比例只针对已判断的部分，未判断的段落不计入。"
-    )
+    share, judged = percent(float(cover.get("ratio") or 0)), f"{cover.get('judged')}/{cover.get('chunks')}"
+    return L(f"仅判断了 {share} 的正文（{judged} 段），本报告的比例只针对已判断的部分，未判断的段落不计入。",
+             f"Only {share} of the text was judged ({judged} chunks). The rates in this report cover the judged part only.")
 
 
 def skipped_line(summary: dict[str, Any]) -> str:
     items = [item for item in summary.get("skipped") or [] if item.get("kind") not in ("short",)]
     if not items:
         return ""
+    if language() == "en":
+        return "Not checked: " + "; ".join(f"{T(item.get('label') or item['kind'])}, {item['paragraphs']} paragraph{'' if item['paragraphs'] == 1 else 's'} ({item['chars']} characters)" for item in items[:8]) + "."
     return "未纳入检测的内容：" + "；".join(f"{item.get('label') or item['kind']} {item['paragraphs']} 段（{item['chars']} 字）" for item in items[:8])
 
 
 def delta_rows(delta: dict[str, Any]) -> list[tuple[str, str, str]]:
     show = lambda value: "-" if value is None else percent(float(value))  # noqa: E731
-    return [(str(item["chapter"]), show(item["before"]), show(item["after"])) for item in delta.get("chapters") or [] if item["before"] is not None or item["after"] is not None]
+    return [(T(item["chapter"]), show(item["before"]), show(item["after"])) for item in delta.get("chapters") or [] if item["before"] is not None or item["after"] is not None]
 
 
 def delta_headline(delta: dict[str, Any]) -> str:
     before = delta.get("previousAiRate")
+    if language() == "en":
+        return (
+            f"AI rate (reference) {percent(float(before)) if before is not None else '-'} → {percent(float(delta.get('aiRate') or 0))}. "
+            f"Passages flagged last time: {delta['resolved']} resolved, {delta['remaining']} still flagged; newly flagged: {delta['new']}. "
+            f"Chunks with a carried-over judgment: {delta['carriedChunks']}; judged again: {delta['rejudgedChunks']}."
+        )
     return (
         f"AI 率（参考）{percent(float(before)) if before is not None else '-'} → {percent(float(delta.get('aiRate') or 0))}；"
         f"上次标出的片段已消除 {delta['resolved']} 处、仍在 {delta['remaining']} 处，新出现 {delta['new']} 处；"
@@ -2359,21 +2389,39 @@ def delta_headline(delta: dict[str, Any]) -> str:
 def breakdown_rows(sections: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any], bool]]:
     rows: list[tuple[str, dict[str, Any], bool]] = []
     for item in sections:
-        rows.append((str(item["section"]), item, False))
+        rows.append((T(item["section"]), item, False))
         for sub in item.get("subsections") or []:
-            rows.append((f"└ {sub['section']}", sub, True))
+            rows.append((f"└ {T(sub['section'])}", sub, True))
     return rows
 
 
 RESIDUE_TITLE = "生成痕迹残留（提交前请处理）"
+RESIDUE_TITLE_EN = "Leftovers of an AI chat (fix before submission)"
+RESIDUE_NOTE_EN = ("Reply phrases, citation markers of AI tools, unfilled placeholders or leftover Markdown. Remove or complete them before submission, "
+                   "whatever the AI rate is; they are not counted in the rate.")
 RESIDUE_NOTE = "对话回复语、AI 工具的引用标记、未填写的占位符或残留的 Markdown 符号。无论 AI 率高低，提交前都应删除或补全；它们不计入 AI 率。"
 TARGET_TITLE = "达标差距与优先修改清单"
+TARGET_TITLE_EN = "Gap to the target and what to revise first"
 
 
 def target_headline(summary: dict[str, Any]) -> str:
     info = summary.get("target") or {}
     plan = summary.get("revisionPlan") or []
     parts: list[str] = []
+    if language() == "en":
+        now = percent(float(info.get("aiRate") or 0))
+        if info.get("overall") is not None:
+            goal = percent(float(info["overall"]))
+            parts.append(f"Target AI rate (reference) ≤ {goal}: now {now}, " + (
+                "met." if info.get("overallMet") else f"{round(float(info['excessRate']) * 1000) / 10:.1f} percentage points above it."))
+        over = info.get("chaptersOverTarget") or []
+        if info.get("chapter") is not None:
+            goal = percent(float(info["chapter"]))
+            parts.append(f"Target per section ≤ {goal}: " + (
+                f"{len(over)} above it (" + ", ".join(f"{T(item['chapter'])} {percent(item['aiRate'])}" for item in over[:6]) + ")." if over else "met by every section."))
+        if plan:
+            parts.append(f"Revising {len(plan)} passage{'' if len(plan) == 1 else 's'} in this order would bring the paper to about {percent(float(info.get('rateAfterPlan') or 0))}.")
+        return " ".join(parts)
     if info.get("overall") is not None:
         if info.get("overallMet"):
             parts.append(f"目标 AI 率（参考）≤ {percent(float(info['overall']))}：当前 {percent(float(info['aiRate']))}，已达标。")
@@ -2395,12 +2443,13 @@ def target_headline(summary: dict[str, Any]) -> str:
 
 def plan_rows(summary: dict[str, Any]) -> list[tuple[str, str, str, str, str]]:
     return [
-        (str(index), f"{item['chunkId']} · {item['chapter']}", f"{item['excerpt']}…", f"{item['aigcValue']:.2f}", percent(float(item["rateAfter"])))
+        (str(index), f"{item['chunkId']} · {T(item['chapter'])}", f"{item['excerpt']}…", f"{item['aigcValue']:.2f}", percent(float(item["rateAfter"])))
         for index, item in enumerate(summary.get("revisionPlan") or [], start=1)
     ]
 
 
 # --------------------------------------------------------------------------- report model (shared by HTML and PDF)
+# Fixed Chinese phrases below have their English form in L(…) or in report_lang.EN.
 RISK_TIERS = (  # (lowest AIGC value, key, label, ink, tint, bar height share in the position strip)
     (0.75, "high", "高风险", "#C92A2A", "#FFF0F0", 1.0),
     (0.45, "medium", "中风险", "#D9730D", "#FFF4E6", 0.66),
@@ -2418,24 +2467,48 @@ REPORT_BAD = "#C92A2A"
 STRIP_MERGE_ABOVE = 160  # with more chunks than this, neighbours of the same tier are drawn as one block
 RATE_EXPLANATION = ("AI率 = 各疑似片段的字数 × AIGC值，求和后除以全文字数；疑似AI率 = AIGC 值 ≥0.30 的片段字数 ÷ 全文字数。"
                     "均为参考值，不等同于知网、维普、Turnitin 等平台的检测结果。")
+RATE_EXPLANATION_EN = ("AI rate = characters × AIGC value, summed over the flagged passages, divided by all characters. Suspicious share = characters in "
+                       "passages with an AIGC value ≥ 0.30, divided by all characters. Both are reference values, not results of Turnitin, CNKI, VIP or any other platform.")
+CLOSING = "本报告由 AI-check 根据当前助手逐段判断结果生成，AIGC值与文章质量无关，仅供参考；不代表知网、维普、Turnitin 或其他闭源平台检测结果。"
+CLOSING_EN = ("This report is based on the passage-by-passage judgment of the current AI assistant. The AIGC value says nothing about the quality of the paper and is "
+              "for reference only; it does not represent the result of Turnitin, CNKI, VIP or any other closed platform.")
+NO_PASSAGES = "没有 AIGC 值在 0.30 以上的片段。"
+NO_PASSAGES_EN = "No passage has an AIGC value of 0.30 or more."
+FRAGMENT_NOTE = "“片段”为检测自动划分，与原文自然段可能不同。"
+FRAGMENT_NOTE_EN = "Passages are split automatically and may differ from the paragraphs of the paper."
+STRIP_HINT = "从左到右是全文正文，宽度按字数，越高越可疑；不含参考文献、致谢等未检测内容"
+STRIP_HINT_EN = "The text from left to right; width = characters, higher = more suspicious. References, acknowledgements and other unchecked parts are left out."
+
+
+def report_name() -> str:
+    return L("AI-check / EasyIdea 论文AI率检测报告", "AI-check / EasyIdea · AI Writing Rate Report")
+
+
+def scope_line() -> str:
+    return L(f"检测范围：{DETECTION_SCOPE}", f"What is looked for: {DETECTION_SCOPE_EN}.")
+
+
+def passages_title(summary: dict[str, Any]) -> str:
+    return L(f"原文内容 / 疑似AI写作率（{summary['fragmentCount']} 个片段）", f"Flagged passages ({summary['fragmentCount']})")
+
+
+def count_note(count: int, zh_unit: str = "处") -> str:
+    """The "（3 处）" after a section title."""
+    return L(f"（{count} {zh_unit}）", f" ({count})")
 
 
 def risk_of(value: float) -> tuple[str, str, str, str]:
     """(key, label, ink, tint) of a flagged value (AIGC value >= 0.30)."""
     for floor, key, label, ink, tint, _share in RISK_TIERS:
         if value >= floor:
-            return key, label, ink, tint
+            return key, T(label), ink, tint
     key, label, ink, tint, _share = CLEAR_TIER
-    return key, label, ink, tint
+    return key, T(label), ink, tint
 
 
 def strip_tier(value: float | None) -> tuple[str, str, str, str, float]:
-    if value is None:
-        return UNJUDGED_TIER
-    for floor, key, label, ink, tint, share in RISK_TIERS:
-        if value >= floor:
-            return key, label, ink, tint, share
-    return CLEAR_TIER
+    found = UNJUDGED_TIER if value is None else next((tier[1:] for tier in RISK_TIERS if value >= tier[0]), CLEAR_TIER)
+    return (found[0], T(found[1]), *found[2:])
 
 
 def label_units(text: str) -> float:
@@ -2460,7 +2533,7 @@ def position_strip(scan: dict[str, Any], summary: dict[str, Any]) -> dict[str, A
         raw = values.get(chunk_id)
         value = None if raw is None else max(0.0, min(1.0, float(raw)))
         key = strip_tier(value)[0]
-        chapter = chapter_label(chunk)
+        chapter = T(chapter_label(chunk))
         if chapter != last_chapter:
             marks.append({"start": offset / total, "label": chapter, "index": len(marks) + 1})
             last_chapter = chapter
@@ -2499,25 +2572,26 @@ def report_headline(summary: dict[str, Any], rows: list[dict[str, Any]]) -> str:
     """One sentence built from the numbers (never written by the model); counts the same fragments as the table."""
     count = int(summary.get("fragmentCount") or 0)
     if count == 0:
-        return "没有 AIGC 值在 0.30 以上的片段，未标出疑似 AI 写作的内容。"
+        return L("没有 AIGC 值在 0.30 以上的片段，未标出疑似 AI 写作的内容。", "No passage has an AIGC value of 0.30 or more; nothing was flagged as likely AI writing.")
     tiers = {"high": 0, "medium": 0, "low": 0}
     for row in rows:
         tiers[risk_of(max(0.0, min(1.0, row["result"].aigcValue)))[0]] += 1
     parts = [f"高风险 {tiers['high']} 个", f"中风险 {tiers['medium']} 个", f"低风险 {tiers['low']} 个"]
-    sentence = f"共标出 {count} 个疑似片段（{'、'.join(part for part in parts if not part.endswith(' 0 个'))}）"
+    sentence = L(f"共标出 {count} 个疑似片段（{'、'.join(part for part in parts if not part.endswith(' 0 个'))}）",
+                 f"{count} suspicious passage{'' if count == 1 else 's'} ({', '.join(f'{number} {name} risk' for name, number in tiers.items() if number)})")
     sections = [item for item in summary.get("sectionBreakdown") or [] if item.get("fragments")]
-    weights = [(float(item["aiRate"]) * int(item["chars"]), str(item["section"])) for item in sections]
+    weights = [(float(item["aiRate"]) * int(item["chars"]), T(item["section"])) for item in sections]
     total = sum(weight for weight, _name in weights)
     if total > 0 and len(weights) > 1:
         weights.sort(key=lambda pair: -pair[0])
         first, second = weights[0], weights[1]
         if first[0] >= total * 0.5:
-            sentence += f"，主要集中在{first[1]}"
+            sentence += L(f"，主要集中在{first[1]}", f", mostly in “{first[1]}”")
         elif first[0] + second[0] >= total * 0.5 and second[0] >= total * 0.2:
-            sentence += f"，主要集中在{first[1]}和{second[1]}"
+            sentence += L(f"，主要集中在{first[1]}和{second[1]}", f", mostly in “{first[1]}” and “{second[1]}”")
         elif first[0] >= total * 0.3:
-            sentence += f"，{first[1]}贡献最多"
-    return sentence + "。"
+            sentence += L(f"，{first[1]}贡献最多", f"; “{first[1]}” contributes most")
+    return sentence + L("。", ".")
 
 
 def target_status(summary: dict[str, Any]) -> tuple[str, str]:
@@ -2527,13 +2601,13 @@ def target_status(summary: dict[str, Any]) -> tuple[str, str]:
         return "", REPORT_INK
     goal = percent(float(info["overall"]))
     if info.get("overallMet"):
-        return f"目标 ≤{goal}，已达标", REPORT_OK
+        return L(f"目标 ≤{goal}，已达标", f"Target ≤ {goal}: met"), REPORT_OK
     gap = round(float(info.get("excessRate") or 0) * 1000) / 10
-    return f"目标 ≤{goal}，还差 {gap:.1f} 个百分点", REPORT_BAD
+    return L(f"目标 ≤{goal}，还差 {gap:.1f} 个百分点", f"Target ≤ {goal}: {gap:.1f} points above"), REPORT_BAD
 
 
 def passage_where(chunk: dict[str, Any]) -> str:
-    chapter, section = str(chunk.get("chapterTitle") or "").strip(), str(chunk.get("sectionTitle") or "").strip()
+    chapter, section = T(chunk.get("chapterTitle")).strip(), T(chunk.get("sectionTitle")).strip()
     if not section or section == chapter:
         return chapter
     return f"{chapter} · {section}" if chapter else section
@@ -2569,7 +2643,7 @@ def html_strip(scan: dict[str, Any], summary: dict[str, Any], linked: set[str]) 
         key, label, ink, _tint, share = strip_tier(block["value"])
         x, w = block["start"] * width, max(1.0, block["width"] * width - (0 if len(strip["blocks"]) > 120 else 1.5))
         bar = max(2.0, height * share)
-        value = "未判断" if block["value"] is None else f"AIGC值 {block['value']:.2f}"
+        value = T("未判断") if block["value"] is None else f"{L('AIGC值', 'AIGC value')} {block['value']:.2f}"
         tip = f'<title>{html.escape(block["chapter"])} · {label} · {value}</title>'
         if key == "none":
             rect = (f'<rect x="{x + 0.5:.1f}" y="{top + 0.5}" width="{max(0.5, w - 1):.1f}" height="{height - 1}" fill="#fff" '
@@ -2585,15 +2659,15 @@ def html_strip(scan: dict[str, Any], summary: dict[str, Any], linked: set[str]) 
         if label:
             parts.append(f'<text x="{x + 4:.1f}" y="{base + 18}" font-size="{font}" fill="#495057">{html.escape(label)}</text>')
     if not strip["blocks"]:
-        parts.append(f'<text x="0" y="{top + 20}" font-size="12" fill="#6B7280">没有可检测的正文。</text>')
-    svg = (f'<svg class="strip" viewBox="0 0 {width:.0f} 62" role="img" aria-label="疑似片段在全文中的位置">'
+        parts.append(f'<text x="0" y="{top + 20}" font-size="12" fill="#6B7280">{L("没有可检测的正文。", "No text to check.")}</text>')
+    svg = (f'<svg class="strip" viewBox="0 0 {width:.0f} 62" role="img" aria-label="' + L("疑似片段在全文中的位置", "Where the flagged passages are") + '">'
            + "".join(parts) + "</svg>")
-    legend = "".join(f'<span><i class="dot {key}"></i>{label}</span>' for _floor, key, label, _ink, _tint, _share in RISK_TIERS)
-    legend += '<span><i class="dot clear"></i>未标出</span>'
+    legend = "".join(f'<span><i class="dot {key}"></i>{T(label)}</span>' for _floor, key, label, _ink, _tint, _share in RISK_TIERS)
+    legend += f'<span><i class="dot clear"></i>{T("未标出")}</span>'
     if any(block["risk"] == "none" for block in strip["blocks"]):
-        legend += '<span><i class="dot none"></i>未判断</span>'
+        legend += f'<span><i class="dot none"></i>{T("未判断")}</span>'
     return (f"  <div class=\"strip-wrap\">{svg}</div>\n"
-            f'  <div class="legend">{legend}<span class="hint">从左到右是全文正文，宽度按字数，越高越可疑；不含参考文献、致谢等未检测内容</span></div>')
+            f'  <div class="legend">{legend}<span class="hint">{L(STRIP_HINT, STRIP_HINT_EN)}</span></div>')
 
 
 def html_table(header: list[tuple[str, str]], body_rows: list[str], cls: str = "grid") -> str:
@@ -2605,21 +2679,21 @@ def html_extra_sections(summary: dict[str, Any]) -> str:
     parts: list[str] = []
     residue = summary.get("generationResidue") or []
     if residue:
-        body = [f"<tr><td><span class=\"tag high\">{html.escape(str(item['label']))}</span></td><td>{html.escape(str(item['text']))}</td></tr>" for item in residue]
-        parts.append(html_section(f"{RESIDUE_TITLE}（{len(residue)} 处）", f'  <p class="lead warn">{html.escape(RESIDUE_NOTE)}</p>\n' + html_table([("类型", "22%"), ("原文", "")], body)))
+        body = [f"<tr><td><span class=\"tag high\">{html.escape(T(item['label']))}</span></td><td>{html.escape(str(item['text']))}</td></tr>" for item in residue]
+        parts.append(html_section(L(RESIDUE_TITLE, RESIDUE_TITLE_EN) + count_note(len(residue)), f'  <p class="lead warn">{html.escape(L(RESIDUE_NOTE, RESIDUE_NOTE_EN))}</p>\n' + html_table([(L("类型", "Kind"), "22%"), (L("原文", "Text"), "")], body)))
     if summary.get("target"):
         body = [
             f'<tr><td class="num">{number}</td><td>{html.escape(where)}<div class="minor">{html.escape(excerpt)}</div></td>'
             f'<td class="num"><b style="color:{risk_of(float(value))[2]}">{value}</b></td><td class="num">{after}</td></tr>'
             for number, where, excerpt, value, after in plan_rows(summary)
         ]
-        table = html_table([("顺序", "8%"), ("片段", ""), ("AIGC值", "12%"), ("改后全文（估算）", "18%")], body) + "\n" if body else ""
-        parts.append(html_section(TARGET_TITLE, f'  <p class="lead">{html.escape(target_headline(summary))}</p>\n{table}  <p class="note">{html.escape(summary["target"]["note"])}</p>'))
+        table = html_table([(L("顺序", "Order"), "8%"), (L("片段", "Passage"), ""), (L("AIGC值", "AIGC value"), "12%"), (L("改后全文（估算）", "Paper after it (est.)"), "18%")], body) + "\n" if body else ""
+        parts.append(html_section(L(TARGET_TITLE, TARGET_TITLE_EN), f'  <p class="lead">{html.escape(target_headline(summary))}</p>\n{table}  <p class="note">{html.escape(summary["target"]["note"])}</p>'))
     delta = summary.get("delta")
     if delta:
         body = [f"<tr><td>{html.escape(chapter)}</td><td class=\"num\">{before}</td><td class=\"num\">{after}</td></tr>" for chapter, before, after in delta_rows(delta)]
-        parts.append(html_section("与上次自查对比", f'  <p class="lead">{html.escape(delta_headline(delta))}</p>\n'
-                                  + (html_table([("章节", ""), ("上次", "18%"), ("本次", "18%")], body) + "\n" if body else "")
+        parts.append(html_section(L("与上次自查对比", "Compared with the last self-check"), f'  <p class="lead">{html.escape(delta_headline(delta))}</p>\n'
+                                  + (html_table([(L("章节", "Section"), ""), (L("上次", "Last time"), "18%"), (L("本次", "Now"), "18%")], body) + "\n" if body else "")
                                   + f'  <p class="note">{html.escape(delta["note"])}</p>'))
     sections = summary.get("sectionBreakdown") or []
     if sections:
@@ -2629,16 +2703,16 @@ def html_extra_sections(summary: dict[str, Any]) -> str:
             + f"<td>{html_rate_bar(float(item['aiRate']))}</td></tr>"
             for label, item, sub in breakdown_rows(sections)
         ]
-        parts.append(html_section("章节分布", html_table([("章节", ""), ("字数", "11%"), ("疑似字数", "12%"), ("章节AI率", "30%")], body), "按对全文 AI 率的贡献排序"))
+        parts.append(html_section(L("章节分布", "By section"), html_table([(L("章节", "Section"), ""), (L("字数", "Characters"), "11%"), (L("疑似字数", "Suspicious"), "12%"), (L("章节AI率", "AI rate of the section"), "30%")], body), L("按对全文 AI 率的贡献排序", "ordered by contribution to the overall rate")))
     signals = summary.get("topSignals") or []
     if signals:
         body = [
-            f"<tr><td>{html.escape(str(item['signal']))}</td><td class=\"num\">{item['chunks']}</td>"
+            f"<tr><td>{html.escape(T(item['signal']))}</td><td class=\"num\">{item['chunks']}</td>"
             + "<td>" + ('<span class="quote">' + html.escape(str(item["sample"])) + "</span>" if item.get("sample") else "-") + "</td>"
-            f"<td class=\"ids\">{html.escape('、'.join(item['examples']))}</td></tr>"
+            f"<td class=\"ids\">{html.escape(join(item['examples']))}</td></tr>"
             for item in signals
         ]
-        parts.append(html_section("高频写作模式", html_table([("信号", "30%"), ("出现片段数", "11%"), ("原文示例", ""), ("示例片段", "20%")], body), "脚本统计，供改写参考"))
+        parts.append(html_section(L("高频写作模式", "Frequent writing patterns"), html_table([(L("信号", "Signal"), "30%"), (L("出现片段数", "Chunks"), "11%"), (L("原文示例", "Example"), ""), (L("示例片段", "Found in"), "20%")], body), L("脚本统计，供改写参考", "counted by the script, as hints for revision")))
     repetition = summary.get("internalRepetition") or []
     if repetition:
         body = [
@@ -2647,13 +2721,13 @@ def html_extra_sections(summary: dict[str, Any]) -> str:
             f"<td class=\"num\">{percent(item['similarity'])}</td></tr>"
             for item in repetition
         ]
-        parts.append(html_section(f"前后重复表述（{len(repetition)} 处）", html_table([("首次出现", "43%"), ("再次出现", "43%"), ("相似度", "")], body), "仅同文比对，不是查重结果"))
+        parts.append(html_section(L("前后重复表述", "Repeated sentences") + count_note(len(repetition)), html_table([(L("首次出现", "First"), "43%"), (L("再次出现", "Again"), "43%"), (L("相似度", "Similarity"), "")], body), L("仅同文比对，不是查重结果", "within this paper only; not a plagiarism check")))
     notes = []
     skipped = skipped_line(summary)
     if skipped:
         notes.append(f'  <p class="note">{html.escape(skipped)}</p>')
     for item in summary.get("structureWarnings") or []:
-        notes.append(f'  <p class="note">结构提示：{html.escape(str(item.get("message") or ""))}</p>')
+        notes.append(f'  <p class="note">{L("结构提示：", "Structure: ")}{html.escape(one_language(item.get("message")))}</p>')
     if notes:
         parts.append('<section class="block notes-only">\n' + "\n".join(notes) + "\n</section>")
     return "\n".join(parts)
@@ -2666,6 +2740,7 @@ HTML_STYLE = """
     html { background: #ECEFF3; }
     body { margin: 0; color: var(--ink); font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "Helvetica Neue", Arial, sans-serif;
            font-size: 14px; line-height: 1.7; -webkit-font-smoothing: antialiased; }
+    html[lang="en"] body { font-family: "Segoe UI", "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
     .page { max-width: 920px; margin: 28px auto; background: #fff; padding: 36px 52px 32px; border-radius: 2px;
             box-shadow: 0 1px 2px rgba(15, 23, 42, .06), 0 10px 30px rgba(15, 23, 42, .06); }
     .eyebrow { font-size: 12px; color: var(--muted); letter-spacing: .04em; }
@@ -2752,7 +2827,13 @@ def converted_label(scan: dict[str, Any]) -> str:
     if not info.get("path"):
         return ""
     tool = str(info.get("converter") or "")
-    return Path(str(info["path"]).replace("\\", "/")).name + (f"（用 {tool} 转成 .docx）" if tool and tool != "copy" else "（转成 .docx 检测）")
+    return Path(str(info["path"]).replace("\\", "/")).name + (
+        L(f"（用 {tool} 转成 .docx）", f" (converted to .docx with {tool})") if tool and tool != "copy" else L("（转成 .docx 检测）", " (converted to .docx)"))
+
+
+def check_type(summary: dict[str, Any]) -> str:
+    judge = str(summary.get("judge") or "")
+    return L("AIGC 写作检测" + (f"（判断模型：{judge}）" if judge else ""), "AI writing self-check" + (f" (judged by {judge})" if judge else ""))
 
 
 def render_html(scan: dict[str, Any], rows: list[dict[str, Any]], summary: dict[str, Any]) -> str:
@@ -2761,12 +2842,12 @@ def render_html(scan: dict[str, Any], rows: list[dict[str, Any]], summary: dict[
     author = report_author(scan)
     meta = []
     if author:
-        meta.append(f"作者 <b>{html.escape(author)}</b>")
-    meta.append(f"检测时间 <b>{html.escape(detection_time)}</b>")
-    meta.append("检测类型 <b>AIGC 写作检测" + (f"（判断模型：{html.escape(str(summary['judge']))}）" if summary.get("judge") else "") + "</b>")
-    meta.append(f"检测字数 <b>{summary['totalChars']}</b>")
+        meta.append((L("作者", "Author"), author))
+    meta.append((L("检测时间", "Checked"), detection_time))
+    meta.append((L("检测类型", "Type"), check_type(summary)))
+    meta.append((L("检测字数", "Characters"), str(summary["totalChars"])))
     if converted_label(scan):
-        meta.append(f"原稿 <b>{html.escape(converted_label(scan))}</b>")
+        meta.append((L("原稿", "Source"), converted_label(scan)))
     goal, rate_color = target_status(summary)
     banner = coverage_banner(summary)
     table_rows = []
@@ -2782,10 +2863,10 @@ def render_html(scan: dict[str, Any], rows: list[dict[str, Any]], summary: dict[
         if chunk_id and chunk_id not in linked:
             linked.add(chunk_id)
             anchor = f' id="{html.escape(chunk_id)}"'
-        signals = "".join(f'<span class="chip">{html.escape(signal)}</span>' for signal in result.signals if signal.strip())
+        signals = "".join(f'<span class="chip">{html.escape(T(signal.strip()))}</span>' for signal in result.signals if signal.strip())
         why = []
         if result.reason.strip():
-            why.append(f'<div><span class="k">检测原因</span>{html.escape(result.reason.strip())}</div>')
+            why.append(f'<div><span class="k">{L("检测原因", "Reason")}</span>{html.escape(result.reason.strip())}</div>')
         if signals:
             why.append(f"<div>{signals}</div>")
         if row.get("hits"):
@@ -2795,52 +2876,52 @@ def render_html(scan: dict[str, Any], rows: list[dict[str, Any]], summary: dict[
             + '  <td class="original">' + ('<div class="where">' + html.escape(where) + "</div>" if where else "")
             + f'<div class="original-text">{html.escape(row["text"])}</div>'
             + (f'<div class="why">{"".join(why)}</div>' if why else "")
-            + f'</td>\n  <td class="score"><span class="tag {key}">{label}</span><span class="v">AIGC值：{value:.3f}</span></td>\n</tr>'
+            + f'</td>\n  <td class="score"><span class="tag {key}">{label}</span><span class="v">{L("AIGC值：", "AIGC value ")}{value:.3f}</span></td>\n</tr>'
         )
-    passages = (html_table([("原文内容", "80%"), ("疑似AI写作率", "")], table_rows, cls="passages") if table_rows
-                else '  <p class="lead">没有 AIGC 值在 0.30 以上的片段。</p>')
+    passages = (html_table([(L("原文内容", "Passage"), "80%"), (L("疑似AI写作率", "AI writing"), "")], table_rows, cls="passages") if table_rows
+                else f'  <p class="lead">{L(NO_PASSAGES, NO_PASSAGES_EN)}</p>')
     facts = (
-        f'<div><dt>疑似AI率</dt><dd>{percent(summary["suspiciousAiRate"])}</dd></div>'
-        f'<div><dt>人写作率</dt><dd>{percent(summary["humanRate"])}</dd></div>'
-        f'<div><dt>疑似AI写作字数 / 总字数</dt><dd>{summary["suspiciousChars"]} / {summary["totalChars"]}</dd></div>'
+        f'<div><dt>{L("疑似AI率", "Suspicious share")}</dt><dd>{percent(summary["suspiciousAiRate"])}</dd></div>'
+        f'<div><dt>{L("人写作率", "Human writing")}</dt><dd>{percent(summary["humanRate"])}</dd></div>'
+        f'<div><dt>{L("疑似AI写作字数 / 总字数", "Suspicious / all characters")}</dt><dd>{summary["suspiciousChars"]} / {summary["totalChars"]}</dd></div>'
     )
     goal_line = f'<div class="goal" style="color:{rate_color}">{html.escape(goal)}</div>' if goal else ""
     return f"""<!doctype html>
-<html lang="zh-CN">
+<html lang="{L("zh-CN", "en")}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>AI-check / EasyIdea 论文AI率检测报告 · {html.escape(title)}</title>
+  <title>{report_name()} · {html.escape(title)}</title>
   <style>{HTML_STYLE}  </style>
 </head>
 <body>
 <main class="page">
-  <div class="eyebrow">AI-check / EasyIdea 论文AI率检测报告</div>
+  <div class="eyebrow">{report_name()}</div>
   <h1>{html.escape(title)}</h1>
-  <div class="meta">{"".join(f"<span>{item}</span>" for item in meta)}</div>
+  <div class="meta">{"".join(f"<span>{html.escape(name)} <b>{html.escape(value)}</b></span>" for name, value in meta)}</div>
   {f'<div class="banner">{html.escape(banner)}</div>' if banner else ''}
   <section class="hero">
     <div class="score">
-      <div class="label">AI率（参考值）</div>
+      <div class="label">{L("AI率（参考值）", "AI rate (reference)")}</div>
       <div class="value" style="color:{rate_color}">{percent(summary["aiRate"])}</div>
       {goal_line}
     </div>
     <div class="side">
       <p class="headline">{html.escape(report_headline(summary, rows))}</p>
       <dl class="kpis">{facts}</dl>
-      <p class="explain">{html.escape(RATE_EXPLANATION)}</p>
+      <p class="explain">{html.escape(L(RATE_EXPLANATION, RATE_EXPLANATION_EN))}</p>
     </div>
   </section>
 <section class="block first">
-  <h2>疑似片段分布 <small>点色块可跳到对应原文</small></h2>
+  <h2>{L("疑似片段分布", "Where the flagged passages are")} <small>{L("点色块可跳到对应原文", "click a block to jump to the passage")}</small></h2>
 {html_strip(scan, summary, linked)}
 </section>
 {html_extra_sections(summary)}
-{html_section(f"原文内容 / 疑似AI写作率（{summary['fragmentCount']} 个片段）", passages, anchor="passages")}
+{html_section(passages_title(summary), passages, anchor="passages")}
   <footer class="closing">
-    <p>检测范围：{html.escape(DETECTION_SCOPE)}</p>
-    <p>本报告由 AI-check 根据当前助手逐段判断结果生成，AIGC值与文章质量无关，仅供参考；不代表知网、维普、Turnitin 或其他闭源平台检测结果。</p>
-    <p>“片段”为检测自动划分，与原文自然段可能不同。EasyIdea官网：<a href="{OFFICIAL_SITE}">{OFFICIAL_SITE}</a></p>
+    <p>{html.escape(scope_line())}</p>
+    <p>{L(CLOSING, CLOSING_EN)}</p>
+    <p>{L(FRAGMENT_NOTE + "EasyIdea官网：", FRAGMENT_NOTE_EN + " EasyIdea: ")}<a href="{OFFICIAL_SITE}">{OFFICIAL_SITE}</a></p>
   </footer>
 </main>
 </body>
@@ -2863,6 +2944,18 @@ def cjk_font_candidates() -> list[str]:
         "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
     ]
     return [candidate for candidate in candidates if candidate and Path(candidate).exists()]
+
+
+def latin_font_candidates() -> list[str]:
+    """For the English report: the Chinese fonts set curly quotes as wide as a Chinese character."""
+    candidates = [
+        r"C:\Windows\Fonts\arial.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/Library/Fonts/Arial.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ]
+    return [candidate for candidate in candidates if Path(candidate).exists()]
 
 
 def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], summary: dict[str, Any]) -> None:
@@ -2897,6 +2990,24 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
         pdfmetrics.registerFont(UnicodeCIDFont(fallback))
         return fallback
 
+    def register_latin_font() -> Any:
+        for candidate in latin_font_candidates() if language() == "en" else ():
+            try:
+                font = TTFont("AI_CHECK_LATIN", candidate)
+                pdfmetrics.registerFont(font)
+                pdfmetrics.registerFontFamily("AI_CHECK_LATIN", normal="AI_CHECK_LATIN", bold="AI_CHECK_LATIN", italic="AI_CHECK_LATIN", boldItalic="AI_CHECK_LATIN")
+                return font
+            except Exception:
+                continue
+        return None
+
+    latin_font = register_latin_font()
+
+    def font_for(text: Any) -> str:
+        """The Latin font when it has every character of the text, else the Chinese one."""
+        glyphs = latin_font.face.charToGlyph if latin_font else {}
+        return "AI_CHECK_LATIN" if glyphs and all(ord(ch) in glyphs or ch.isspace() for ch in str(text or "")) else font_name
+
     font_name = register_pdf_font()
     number_font = "Helvetica-Bold"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -2908,7 +3019,7 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
         rightMargin=17 * mm,
         topMargin=15 * mm,
         bottomMargin=18 * mm,
-        title="AI-check / EasyIdea 论文AI率检测报告",
+        title=report_name(),
         author="AI-check",
     )
     width = doc.width - 12  # the frame keeps 6 pt padding on each side
@@ -2927,26 +3038,37 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
     reason_style = ParagraphStyle("AICheckReason", parent=base, fontSize=7.8, leading=11.6, textColor=color("#4B5563"))
     th_style = ParagraphStyle("AICheckTh", parent=base, fontSize=7.6, leading=10, textColor=muted)
     num_style = ParagraphStyle("AICheckNum", parent=cell_style, alignment=TA_RIGHT)
-    center_style = ParagraphStyle("AICheckCenter", parent=cell_style, alignment=TA_CENTER)
+    score_style = ParagraphStyle("AICheckScore", parent=cell_style, alignment=TA_CENTER, fontSize=8.2)
     warn_style = ParagraphStyle("AICheckWarn", parent=cell_style, textColor=color("#8A3B00"))
 
     def safe(value: Any) -> str:
         return html.escape(str(value or "")).replace("\n", "<br/>")
 
+    latin_styles: dict[tuple[int, str], ParagraphStyle] = {}
+
+    def wrap(style: ParagraphStyle, text: Any) -> ParagraphStyle:
+        """The CJK line breaking of the base style cuts English words in two; text without Chinese breaks at spaces."""
+        if not is_latin(text):
+            return style
+        key = (id(style), font_for(text))
+        if key not in latin_styles:
+            latin_styles[key] = ParagraphStyle(style.name + "Latin", parent=style, wordWrap=None, fontName=key[1])  # keeps its parent alive, so the id stays unique
+        return latin_styles[key]
+
     def para(value: Any, style: ParagraphStyle = base) -> Paragraph:
-        return Paragraph(safe(value), style)
+        return Paragraph(safe(value), wrap(style, value))
 
     def h2(title: str, note: str = "", need: float = 34 * mm) -> list[Any]:
         small = f'<font size="7.6" color="{REPORT_MUTED}">&nbsp;&nbsp;{safe(note)}</font>' if note else ""
         return [
             CondPageBreak(need),  # never leave a section title alone at the bottom of a page
             Spacer(1, 6.5 * mm),
-            Paragraph(safe(title) + small, h2_style),
+            Paragraph(safe(title) + small, wrap(h2_style, title + note)),
             HRFlowable(width="100%", thickness=0.6, color=line, spaceBefore=3, spaceAfter=5),
         ]
 
     def grid(header: list[str], data: list[list[Any]], fractions: list[float], numeric: tuple[int, ...] = (), sub_rows: tuple[int, ...] = ()) -> LongTable:
-        head = [Paragraph(safe(text), ParagraphStyle("th%d" % index, parent=th_style, alignment=TA_RIGHT if index in numeric else TA_LEFT)) for index, text in enumerate(header)]
+        head = [para(text, ParagraphStyle("th%d" % index, parent=th_style, alignment=TA_RIGHT if index in numeric else TA_LEFT)) for index, text in enumerate(header)]
         table = LongTable([head] + data, colWidths=[width * fraction for fraction in fractions], repeatRows=1, hAlign="LEFT", splitInRow=1)
         commands: list[tuple[Any, ...]] = [
             ("BACKGROUND", (0, 0), (-1, 0), soft),
@@ -3021,36 +3143,49 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
                     canvas_obj.setFillColor(color(ink_hex))
                     canvas_obj.rect(x, base_y, w, max(1.2, bar_h * share), stroke=0, fill=1)
             font_size = 6.8
-            labels = mark_labels(self.strip["marks"], self.width, font_size, lambda text: pdfmetrics.stringWidth(text, font_name, font_size))
+            labels = mark_labels(self.strip["marks"], self.width, font_size, lambda text: pdfmetrics.stringWidth(text, font_for(text), font_size))
             canvas_obj.setLineWidth(0.6)
             for mark, label in zip(self.strip["marks"], labels):
                 x = mark["start"] * self.width
                 canvas_obj.setStrokeColor(color("#868E96"))
                 canvas_obj.line(x, base_y, x, base_y - 5)
                 if label:
-                    canvas_obj.setFont(font_name, font_size)
+                    canvas_obj.setFont(font_for(label), font_size)
                     canvas_obj.setFillColor(color("#495057"))
                     canvas_obj.drawString(x + 2.4, base_y - 9.5, label)
             if not blocks:
                 canvas_obj.setFont(font_name, 8)
                 canvas_obj.setFillColor(muted)
-                canvas_obj.drawString(0, base_y + 8, "没有可检测的正文。")
+                canvas_obj.drawString(0, base_y + 8, L("没有可检测的正文。", "No text to check."))
 
     def legend() -> Paragraph:
-        items = [f'<font color="{ink_hex}">■</font> {label}' for _floor, _key, label, ink_hex, _tint, _share in RISK_TIERS]
-        items.append(f'<font color="{CLEAR_TIER[2]}">▁</font> 未标出')
+        items = [f'<font name="{font_name}" color="{ink_hex}">■</font> {T(label)}' for _floor, _key, label, ink_hex, _tint, _share in RISK_TIERS]
+        items.append(f'<font name="{font_name}" color="{CLEAR_TIER[2]}">▁</font> {T("未标出")}')
         if summary.get("coverage") and not summary["coverage"].get("complete", True):
-            items.append(f'<font color="{UNJUDGED_TIER[2]}">□</font> 未判断')
-        hint = "从左到右是全文正文，宽度按字数，越高越可疑；不含参考文献、致谢等未检测内容"
-        return Paragraph("&nbsp;&nbsp;&nbsp;&nbsp;".join(items) + f'<br/><font color="{REPORT_MUTED}">{hint}</font>', small_style)
+            items.append(f'<font name="{font_name}" color="{UNJUDGED_TIER[2]}">□</font> {T("未判断")}')
+        hint = L(STRIP_HINT, STRIP_HINT_EN)
+        return Paragraph("&nbsp;&nbsp;&nbsp;&nbsp;".join(items) + f'<br/><font color="{REPORT_MUTED}">{hint}</font>', wrap(small_style, hint))
 
-    def tag(value: float) -> Table:
-        _key, label, ink_hex, tint = risk_of(value)
-        table = Table([[Paragraph(f'<font color="{ink_hex}">{label}</font>', ParagraphStyle("tag", parent=center_style, fontSize=7.8, leading=10))]],
-                      colWidths=[15 * mm], hAlign="CENTER")
-        table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), color(tint)), ("TOPPADDING", (0, 0), (-1, -1), 1.5),
-                                   ("BOTTOMPADDING", (0, 0), (-1, -1), 2), ("ROUNDEDCORNERS", [2, 2, 2, 2])]))
-        return table
+    class Tag(Flowable):
+        """Risk label on its tint, centred over the value below it."""
+
+        def __init__(self, value: float) -> None:
+            super().__init__()
+            _key, self.label, self.ink_hex, self.tint = risk_of(value)
+            self.width, self.height = 0.0, 13.5
+
+        def wrap(self, avail_width: float, avail_height: float) -> tuple[float, float]:
+            self.width = avail_width
+            return avail_width, self.height
+
+        def draw(self) -> None:
+            font = font_for(self.label)
+            box = pdfmetrics.stringWidth(self.label, font, 7.8) + 18
+            self.canv.setFillColor(color(self.tint))
+            self.canv.roundRect((self.width - box) / 2, 0, box, self.height, 2, stroke=0, fill=1)
+            self.canv.setFont(font, 7.8)
+            self.canv.setFillColor(color(self.ink_hex))
+            self.canv.drawCentredString(self.width / 2, 4, self.label)
 
     title = str(scan.get("documentTitle") or "untitled")
 
@@ -3061,18 +3196,19 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
         author = report_author(scan)
         meta = []
         if author:
-            meta.append(("作者", author))
-        meta.append(("检测时间", datetime.now().strftime("%Y-%m-%d %H:%M")))
-        meta.append(("检测类型", "AIGC 写作检测" + (f"（判断模型：{summary['judge']}）" if summary.get("judge") else "")))
-        meta.append(("检测字数", str(summary["totalChars"])))
+            meta.append((L("作者", "Author"), author))
+        meta.append((L("检测时间", "Checked"), datetime.now().strftime("%Y-%m-%d %H:%M")))
+        meta.append((L("检测类型", "Type"), check_type(summary)))
+        meta.append((L("检测字数", "Characters"), str(summary["totalChars"])))
         if converted_label(scan):
-            meta.append(("原稿", converted_label(scan)))
+            meta.append((L("原稿", "Source"), converted_label(scan)))
         story: list[Any] = [
-            para("AI-check / EasyIdea 论文AI率检测报告", eyebrow_style),
+            para(report_name(), eyebrow_style),
             Spacer(1, 1.5 * mm),
             para(title, title_style),
             HRFlowable(width="100%", thickness=1.3, color=accent, spaceBefore=3, spaceAfter=4),
-            Paragraph("&nbsp;&nbsp;&nbsp;&nbsp;".join(f'{safe(key)} <font color="{REPORT_INK}">{safe(value)}</font>' for key, value in meta), meta_style),
+            Paragraph("&nbsp;&nbsp;&nbsp;&nbsp;".join(f'{safe(key)} <font color="{REPORT_INK}">{safe(value)}</font>' for key, value in meta),
+                      wrap(meta_style, "".join(key + value for key, value in meta))),
         ]
         banner = coverage_banner(summary)
         if banner:
@@ -3082,18 +3218,19 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
             story += [Spacer(1, 4 * mm), box]
         goal, rate_hex = target_status(summary)
         left = [
-            para("AI率（参考值）", small_style),
+            para(L("AI率（参考值）", "AI rate (reference)"), small_style),
             Spacer(1, 2.5 * mm),
             Paragraph(f'<font name="{number_font}" size="30" color="{rate_hex}">{percent(summary["aiRate"])}</font>',
                       ParagraphStyle("big", parent=base, leading=33)),
         ]
         if goal:
-            left += [Spacer(1, 1.5 * mm), Paragraph(f'<font color="{rate_hex}">{safe(goal)}</font>', ParagraphStyle("goal", parent=small_style, fontSize=7.9))]
+            left += [Spacer(1, 1.5 * mm), Paragraph(f'<font color="{rate_hex}">{safe(goal)}</font>', wrap(ParagraphStyle("goal", parent=small_style, fontSize=7.9), goal))]
 
         kpi_label = ParagraphStyle("kpiLabel", parent=small_style, fontSize=7.4, leading=10)
         kpi_value = ParagraphStyle("kpiValue", parent=base, fontSize=12, leading=15)
         kpis = Table(
-            [[para("疑似AI率", kpi_label), para("人写作率", kpi_label), para("疑似AI写作字数 / 总字数", kpi_label)],
+            [[para(L("疑似AI率", "Suspicious share"), kpi_label), para(L("人写作率", "Human writing"), kpi_label),
+              para(L("疑似AI写作字数 / 总字数", "Suspicious / all characters"), kpi_label)],
              [Paragraph(f'<font name="{number_font}">{value}</font>', kpi_value)
               for value in (percent(summary["suspiciousAiRate"]), percent(summary["humanRate"]), f"{summary['suspiciousChars']} / {summary['totalChars']}")]],
             colWidths=[(width - 46 * mm - 22) * share for share in (0.3, 0.3, 0.4)], hAlign="LEFT",
@@ -3105,7 +3242,7 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
             Spacer(1, 2.5 * mm),
             kpis,
             Spacer(1, 2.5 * mm),
-            para(RATE_EXPLANATION, small_style),
+            para(L(RATE_EXPLANATION, RATE_EXPLANATION_EN), small_style),
         ]
         hero = Table([[left, right]], colWidths=[46 * mm, width - 46 * mm])
         hero.setStyle(TableStyle([
@@ -3119,22 +3256,22 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
             ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
         ]))
         story += [Spacer(1, 5 * mm), hero]
-        story += h2("疑似片段分布", f"共 {summary['fragmentCount']} 个疑似片段")
+        story += h2(L("疑似片段分布", "Where the flagged passages are"), L(f"共 {summary['fragmentCount']} 个疑似片段", f"{summary['fragmentCount']} in all"))
         story += [PositionStrip(), Spacer(1, 1 * mm), legend()]
 
         # ---------------------------------------------------------------- the same sections as the HTML report
         residue = summary.get("generationResidue") or []
         if residue:
-            story += h2(f"{RESIDUE_TITLE}（{len(residue)} 处）")
-            story += [para(RESIDUE_NOTE, warn_style), Spacer(1, 2 * mm),
-                      grid(["类型", "原文"], [[para(item["label"], cell_style), para(item["text"], cell_style)] for item in residue], [0.22, 0.78])]
+            story += h2(L(RESIDUE_TITLE, RESIDUE_TITLE_EN) + count_note(len(residue)))
+            story += [para(L(RESIDUE_NOTE, RESIDUE_NOTE_EN), warn_style), Spacer(1, 2 * mm),
+                      grid([L("类型", "Kind"), L("原文", "Text")], [[para(T(item["label"]), cell_style), para(item["text"], cell_style)] for item in residue], [0.22, 0.78])]
         if summary.get("target"):
-            story += h2(TARGET_TITLE)
+            story += h2(L(TARGET_TITLE, TARGET_TITLE_EN))
             story += [para(target_headline(summary), cell_style), Spacer(1, 2 * mm)]
             plan = plan_rows(summary)
             if plan:
                 story.append(grid(
-                    ["顺序", "片段", "AIGC值", "改后全文（估算）"],
+                    [L("顺序", "Order"), L("片段", "Passage"), L("AIGC值", "AIGC value"), L("改后全文（估算）", "Paper after it (est.)")],
                     [[para(number, num_style), [para(where, cell_style), para(excerpt, small_style)], para(value, num_style), para(after, num_style)]
                      for number, where, excerpt, value, after in plan],
                     [0.08, 0.62, 0.12, 0.18], numeric=(0, 2, 3),
@@ -3142,16 +3279,16 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
             story += [Spacer(1, 1.5 * mm), para(summary["target"]["note"], small_style)]
         delta = summary.get("delta")
         if delta:
-            story += h2("与上次自查对比")
+            story += h2(L("与上次自查对比", "Compared with the last self-check"))
             story += [para(delta_headline(delta), cell_style), Spacer(1, 2 * mm)]
             changes = delta_rows(delta)
             if changes:
-                story.append(grid(["章节", "上次", "本次"], [[para(chapter, cell_style), para(before, num_style), para(after, num_style)] for chapter, before, after in changes],
+                story.append(grid([L("章节", "Section"), L("上次", "Last time"), L("本次", "Now")], [[para(chapter, cell_style), para(before, num_style), para(after, num_style)] for chapter, before, after in changes],
                                   [0.6, 0.2, 0.2], numeric=(1, 2)))
             story += [Spacer(1, 1.5 * mm), para(delta["note"], small_style)]
         sections = summary.get("sectionBreakdown") or []
         if sections:
-            story += h2("章节分布", "按对全文 AI 率的贡献排序")
+            story += h2(L("章节分布", "By section"), L("按对全文 AI 率的贡献排序", "ordered by contribution to the overall rate"))
             data, subs = [], []
             for index, (label, item, sub) in enumerate(breakdown_rows(sections), start=1):
                 style = ParagraphStyle("sub", parent=cell_style, fontSize=7.7, textColor=muted) if sub else cell_style
@@ -3159,21 +3296,21 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
                 data.append([para(label.replace("└ ", ""), style), para(item["chars"], number), para(item["suspiciousChars"], number), RateBar(float(item["aiRate"]), sub)])
                 if sub:
                     subs.append(index)
-            story.append(grid(["章节", "字数", "疑似字数", "章节AI率"], data, [0.5, 0.11, 0.12, 0.27], numeric=(1, 2), sub_rows=tuple(subs)))
+            story.append(grid([L("章节", "Section"), L("字数", "Characters"), L("疑似字数", "Suspicious"), L("章节AI率", "AI rate of the section")], data, [0.5, 0.11, 0.12, 0.27], numeric=(1, 2), sub_rows=tuple(subs)))
         signals = summary.get("topSignals") or []
         if signals:
-            story += h2("高频写作模式", "脚本统计，供改写参考")
+            story += h2(L("高频写作模式", "Frequent writing patterns"), L("脚本统计，供改写参考", "counted by the script, as hints for revision"))
             story.append(grid(
-                ["信号", "出现片段数", "原文示例", "示例片段"],
-                [[para(item["signal"], cell_style), para(item["chunks"], num_style), para(item.get("sample") or "-", cell_style),
-                  para("、".join(item["examples"]), small_style)] for item in signals],
+                [L("信号", "Signal"), L("出现片段数", "Chunks"), L("原文示例", "Example"), L("示例片段", "Found in")],
+                [[para(T(item["signal"]), cell_style), para(item["chunks"], num_style), para(item.get("sample") or "-", cell_style),
+                  para(join(item["examples"]), small_style)] for item in signals],
                 [0.3, 0.11, 0.37, 0.22], numeric=(1,),
             ))
         repetition = summary.get("internalRepetition") or []
         if repetition:
-            story += h2(f"前后重复表述（{len(repetition)} 处）", "仅同文比对，不是查重结果")
+            story += h2(L("前后重复表述", "Repeated sentences") + count_note(len(repetition)), L("仅同文比对，不是查重结果", "within this paper only; not a plagiarism check"))
             story.append(grid(
-                ["首次出现", "再次出现", "相似度"],
+                [L("首次出现", "First"), L("再次出现", "Again"), L("相似度", "Similarity")],
                 [[[para(item["first"]["text"], cell_style), para(item["first"].get("sectionTitle") or "", small_style)],
                   [para(item["second"]["text"], cell_style), para(item["second"].get("sectionTitle") or "", small_style)],
                   para(percent(item["similarity"]), num_style)] for item in repetition],
@@ -3183,15 +3320,16 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
         skipped = skipped_line(summary)
         if skipped:
             notes.append(skipped)
-        notes += [f"结构提示：{item.get('message') or ''}" for item in summary.get("structureWarnings") or []]
+        notes += [L("结构提示：", "Structure: ") + one_language(item.get("message")) for item in summary.get("structureWarnings") or []]
         if notes:
             story.append(Spacer(1, 4 * mm))
             story += [para(note, small_style) for note in notes]
 
         # ---------------------------------------------------------------- passages
-        story += h2(f"原文内容 / 疑似AI写作率（{summary['fragmentCount']} 个片段）")
+        passages_head = len(story)  # its title goes in here once the height of the first passage is known
+        first_height = 34 * mm
         if rows:
-            table_data: list[list[Any]] = [[para("原文内容", th_style), para("疑似AI写作率", ParagraphStyle("thc", parent=th_style, alignment=TA_CENTER))]]
+            table_data: list[list[Any]] = [[para(L("原文内容", "Passage"), th_style), para(L("疑似AI写作率", "AI writing"), ParagraphStyle("thc", parent=th_style, alignment=TA_CENTER))]]
             edges = []
             for row in rows:
                 result: Result = row["result"]
@@ -3202,13 +3340,13 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
                     cell += [para(where, small_style), Spacer(1, 1.5)]
                 cell.append(para(row["text"], body_style))
                 if result.reason.strip():
-                    cell += [Spacer(1, 3), Paragraph(f'<font color="{REPORT_MUTED}">检测原因　</font>{safe(result.reason.strip())}', reason_style)]
-                signal_names = [signal.strip() for signal in result.signals if signal.strip()]
+                    cell += [Spacer(1, 3), Paragraph(f'<font color="{REPORT_MUTED}">{L("检测原因　", "Reason&nbsp;&nbsp;")}</font>{safe(result.reason.strip())}', wrap(reason_style, result.reason))]
+                signal_names = [T(signal.strip()) for signal in result.signals if signal.strip()]
                 if signal_names:
-                    cell += [Spacer(1, 1), Paragraph(f'<font color="{REPORT_MUTED}">信号　</font>' + " · ".join(safe(name) for name in signal_names), reason_style)]
+                    cell += [Spacer(1, 1), Paragraph(f'<font color="{REPORT_MUTED}">{L("信号　", "Signals&nbsp;&nbsp;")}</font>' + " · ".join(safe(name) for name in signal_names), wrap(reason_style, "".join(signal_names)))]
                 if row.get("hits"):
                     cell += [Spacer(1, 1), para(hits_text(row["hits"]), small_style)]
-                table_data.append([cell, [tag(value), Spacer(1, 2.5), Paragraph(f"AIGC值：{value:.3f}", ParagraphStyle("score", parent=center_style, fontSize=8.2))]])
+                table_data.append([cell, [Tag(value), Spacer(1, 2.5), para(f"{L('AIGC值：', 'AIGC value ')}{value:.3f}", score_style)]])
                 edges.append(risk_of(value)[2])
             passages = LongTable(table_data, colWidths=[width * 0.8, width * 0.2], repeatRows=1, hAlign="LEFT", splitInRow=1 if split_rows else 0)
             commands: list[tuple[Any, ...]] = [
@@ -3226,21 +3364,26 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
             for row_index, edge in enumerate(edges, start=1):
                 commands.append(("LINEBEFORE", (0, row_index), (0, row_index), 2.4, color(edge)))
             passages.setStyle(TableStyle(commands))
+            first_rows = Table(table_data[:2], colWidths=[width * 0.8, width * 0.2])
+            first_rows.setStyle(TableStyle(commands[:-len(edges)]))
+            first_height = min(first_rows.wrap(width, page_h)[1] + 22 * mm, 200 * mm)
             story.append(passages)
         else:
-            story.append(para("没有 AIGC 值在 0.30 以上的片段。", cell_style))
+            story.append(para(L(NO_PASSAGES, NO_PASSAGES_EN), cell_style))
+        story[passages_head:passages_head] = h2(passages_title(summary), need=first_height)
 
-        story += h2("说明", need=24 * mm)
+        story += h2(L("说明", "Notes"), need=24 * mm)
         story += [
-            para(f"检测范围：{DETECTION_SCOPE}", small_style),
-            para("本报告由 AI-check 根据当前助手逐段判断结果生成，AIGC值与文章质量无关，仅供参考；不代表知网、维普、Turnitin 或其他闭源平台检测结果。", small_style),
-            para("“片段”为检测自动划分，与原文自然段可能不同。", small_style),
-            Paragraph(f'EasyIdea 官网：<a href="{OFFICIAL_SITE}" color="{REPORT_ACCENT}">{OFFICIAL_SITE}</a>', small_style),
+            para(scope_line(), small_style),
+            para(L(CLOSING, CLOSING_EN), small_style),
+            para(L(FRAGMENT_NOTE, FRAGMENT_NOTE_EN), small_style),
+            Paragraph(f'{L("EasyIdea 官网：", "EasyIdea: ")}<a href="{OFFICIAL_SITE}" color="{REPORT_ACCENT}">{OFFICIAL_SITE}</a>', small_style),
         ]
 
         return story
 
-    short_title = title if len(title) <= 34 else title[:33] + "…"
+    room = 34 if not is_latin(title) else 62
+    short_title = title if len(title) <= room else title[:room - 1] + "…"
 
     def draw_page(canvas_obj: Any, doc_obj: Any) -> None:
         canvas_obj.saveState()
@@ -3249,10 +3392,10 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
         canvas_obj.setLineWidth(0.5)
         left_x, right_x = doc_obj.leftMargin + 6, page_w - doc_obj.rightMargin - 6
         canvas_obj.line(left_x, footer_y + 4.5, right_x, footer_y + 4.5)
-        canvas_obj.setFont(font_name, 7.2)
+        canvas_obj.setFont(font_for(report_name() + short_title), 7.2)
         canvas_obj.setFillColor(muted)
-        canvas_obj.drawString(left_x, footer_y - 1, f"AI-check / EasyIdea 论文AI率检测报告 · {short_title}")
-        canvas_obj.drawRightString(right_x, footer_y - 1, f"第 {doc_obj.page} 页")
+        canvas_obj.drawString(left_x, footer_y - 1, f"{report_name()} · {short_title}")
+        canvas_obj.drawRightString(right_x, footer_y - 1, L(f"第 {doc_obj.page} 页", f"Page {doc_obj.page}"))
         canvas_obj.restoreState()
 
     try:
@@ -3275,12 +3418,14 @@ def generate_report(
     previous: Path | None = None,
     target: float | None = None,
     chapter_target: float | None = None,
+    lang: str = "auto",
 ) -> dict[str, Any]:
     """Render HTML/PDF from a scan and the assistant's results (one or several files, or a folder).
 
     Every chunk needs a result: otherwise skipped chunks would silently lower the overall rate.
     ``allow_partial`` reports over the judged text instead, with a banner saying so.
     ``target`` / ``chapter_target`` (0-1) add the gap to the user's target and a revision order.
+    ``lang``: zh, en, or auto = the language of the assistant's reasons (without reasons, of the paper).
     """
     scan = load_json(scan_path)
     paths = [Path(results_path)] if isinstance(results_path, (str, Path)) else [Path(path) for path in results_path]
@@ -3288,9 +3433,20 @@ def generate_report(
     cover = coverage(scan, results)
     if not cover["complete"] and not allow_partial:
         raise IncompleteResults(cover)
+    with using(report_language(lang, results, scan)):
+        return _write_report(scan, results, duplicates, cover, paths, out_dir, annotate, previous, target, chapter_target)
+
+
+def report_language(lang: str | None, results: list[Result], scan: dict[str, Any]) -> str:
+    return pick(lang, [result.reason for result in results], scan, detect_lang)
+
+
+def _write_report(scan: dict[str, Any], results: list[Result], duplicates: list[str], cover: dict[str, Any], paths: list[Path], out_dir: Path,
+                  annotate: bool, previous: Path | None, target: float | None, chapter_target: float | None) -> dict[str, Any]:
     rows = get_report_rows(scan, results)
     summary = calculate_summary(scan, rows, results, cover)
     summary["createdAt"] = datetime.now().astimezone().isoformat(timespec="seconds")
+    summary["reportLanguage"] = language()
     judges = results_judges(paths)
     if judges:
         summary["judge"] = " / ".join(judges)
@@ -3541,6 +3697,7 @@ def command_report(args: argparse.Namespace) -> int:
             previous=Path(args.previous) if args.previous else None,
             target=parse_rate(args.target, "target"),
             chapter_target=parse_rate(args.chapter_target, "chapter-target"),
+            lang=args.lang,
         )
     except IncompleteResults as exc:
         print(f"AI-check: {exc}", file=sys.stderr)
@@ -3566,7 +3723,9 @@ def command_annotate(args: argparse.Namespace) -> int:
     scan = load_json(Path(args.scan_json))
     source = Path(args.source or str(scan.get("sourcePath") or ""))
     output = Path(args.out) if args.out else source.with_name(annotated_docx_name(source))
-    result = annotate_docx(source, scan, normalize_results(load_json(Path(args.results_json))), output)
+    results = normalize_results(load_json(Path(args.results_json)))
+    with using(report_language(args.lang, results, scan)):
+        result = annotate_docx(source, scan, results, output)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
@@ -3606,6 +3765,7 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--previous", metavar="SUMMARY_JSON", help="summary JSON of an earlier self-check: adds a comparison block")
     report.add_argument("--target", metavar="RATE", help="target reference AI rate (0.2 or 20): adds the gap and a revision order")
     report.add_argument("--chapter-target", metavar="RATE", help="target rate for every chapter (0.3 or 30)")
+    report.add_argument("--lang", choices=("auto", "zh", "en"), default="auto", help="report language; auto (default) follows the language of the reasons in the results")
     report.set_defaults(func=command_report)
 
     sheet = sub.add_parser("sheet", help="split a long paper into judging packs (judge-NN.md + results-NN.json skeletons)")
@@ -3620,6 +3780,7 @@ def build_parser() -> argparse.ArgumentParser:
     annotate.add_argument("results_json", help="assistant-provided results JSON path")
     annotate.add_argument("--out", help="output .docx (default: <source>.AI-check-comments.docx next to the source)")
     annotate.add_argument("--source", help="source .docx (default: sourcePath in the scan JSON)")
+    annotate.add_argument("--lang", choices=("auto", "zh", "en"), default="auto", help="report language; auto (default) follows the language of the reasons in the results")
     annotate.set_defaults(func=command_annotate)
 
     compare = sub.add_parser("compare", help="compare deterministic signals before and after a revision")

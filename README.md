@@ -21,8 +21,8 @@
 </div>
 
 > [!TIP]
-> **v0.10 更新**：`.doc`、`.wps`、`.rtf`、`.odt` 可以直接检测，不用先手动另存为 `.docx`。脚本调用电脑上已装的 Word、WPS 或
-> LibreOffice 转出一份副本再检测，原文件不会被打开或改动；批量检测文件夹时也一样。[看详情 →](#-最近更新)
+> **v0.11 更新**：英文论文可以出英文报告了，HTML、PDF、批注版 Word 和批量汇总表都是英文。报告语言跟着 AI 写判断理由的语言走，
+> 也可以直接说“给我英文报告”。中文报告不变。[看详情 →](#-最近更新)
 
 AI-check Skills 是一个面向 Codex、Claude Code、OpenCode 等 AI 编程助手的开源 Skill，用于
 Word（DOCX、DOC）、WPS、Markdown、LaTeX、PDF 论文的 AI 率自查报告、降低 AI 写作痕迹、前后重复表述清理与确认后改写。
@@ -38,9 +38,10 @@ Word（DOCX、DOC）、WPS、Markdown、LaTeX、PDF 论文的 AI 率自查报告
 
 ## 📸 报告示例
 
-![AI-check report preview](docs/assets/ai-check-report-preview.png?v=20261220)
+![AI-check report preview](docs/assets/ai-check-report-preview.png?v=20261227)
 
-截图来自 [examples/insulator-demo](examples/insulator-demo)（虚构论文），可以自己生成一遍。
+截图来自 [examples/insulator-demo](examples/insulator-demo)（虚构论文），可以自己生成一遍。英文报告长这样：[预览](docs/assets/ai-check-report-preview-en.png)，
+示例在 [examples/load-forecast-en](examples/load-forecast-en)。
 
 ## 📦 安装
 
@@ -107,7 +108,7 @@ AI 助手会读取文档，生成可解释的片段信号，并输出：
   可用 `--only-section` / `--exclude-section` 只查或不查某几章，`--include-appendix` 把附录也算进去（LaTeX 同样支持）。
 - 英文摘要单独成段、按英文信号判断；论文结构说明、实验步骤、符号说明、大段引文、本章小结
   这类“格式要求就该这么写”的段落会带上上下文提示，不会因为套路化被误判。
-- 支持中文与英文论文。
+- 支持中文与英文论文，报告可以是中文或英文。
 - 自动切分长文本，生成适合 AI 助手逐段判断的 chunk。
 - 提取可解释的 AI 写作风险信号，例如模板化表达、连接词密集、泛化套话、句式节奏过于均匀，
   以及近年大模型常见的"赋能/助力/至关重要"、破折号堆叠、英文 delve / pivotal / underscore 等用语。
@@ -162,6 +163,7 @@ AI 助手会读取文档，生成可解释的片段信号，并输出：
 - `根据 AI-check 报告，先给我看需要修改的片段和改写方案，确认后再写出新的 Word。`
 - `确认后用修订模式写入新的 Word，我要在 Word 里逐条接受。`
 - `只检测，不改 Word。`
+- `检查 F:\papers\paper_en.docx，给我英文报告，要发给合作者看。`
 - `使用 ai-check-skills 检查 F:\papers\thesis\main.tex，各章在 chapters 文件夹里。`
 - `使用 ai-check-skills 批量检查 F:\papers\2026届 文件夹里的所有论文，给我一张汇总表。`
 - `把批注版 Word 发给我，我在 Word 里对着批注改。`
@@ -173,6 +175,17 @@ AI 助手会读取文档，生成可解释的片段信号，并输出：
 - `学校要求 AI 率 20% 以下，帮我看看差多少、先改哪几段。`
 
 ## 🆕 最近更新
+
+**v0.11**
+
+英文论文可以出英文报告了。判断标准和 AI 率算法没变，中文报告的内容也没变。
+
+- **HTML、PDF、批注版 Word、批量汇总表都有英文版**：标题、说明、信号名称、章节分布、修改清单全部是英文，不再是英文论文配中文报告。
+- **自动选语言**：AI 用什么语言写判断理由，报告就用什么语言，不会中英混排。用中文交流、查英文论文，报告还是中文。
+- **也可以指定**：对 AI 说“给我英文报告”，或加 `--lang en` / `--lang zh`。这只切换报告自己的文字；已经写好的判断理由不会被翻译，需要让 AI 重写一遍。
+- 改完再查时，前后两次报告语言不同也能对比。
+- 英文文字按单词换行；PDF 里“高风险 / 中风险 / 低风险”标签和数值居中对齐，小节标题不会单独落在页底。
+- 新增英文示例 [examples/load-forecast-en](examples/load-forecast-en)；测试在 Windows、macOS、Linux 上自动运行。
 
 **v0.10**
 
@@ -187,7 +200,8 @@ AI 助手会读取文档，生成可解释的片段信号，并输出：
 - `textutil` 不保留标题样式和表格，用它转换时报告里会提示章节分布可能不准，建议用 Word、WPS 或 Pages 另存为 `.docx`。
 - 在 Word 2010、新版 Word、LibreOffice 和 `textutil` 上用真实文件测过；WPS 的转换写好了，但还没在装了 WPS 的电脑上实测，有问题请提 issue。
 
-**v0.9**
+<details>
+<summary><b>v0.9</b></summary>
 
 报告重新设计，判断标准和 AI 率算法都没变。
 
@@ -198,6 +212,8 @@ AI 助手会读取文档，生成可解释的片段信号，并输出：
 - **PDF 和 HTML 一致**：小节标题不会单独落在页底；一段太长放不下一页时才在段内分页；作者为空时不再显示 “unknown”；
   没有中文粗体也靠字号和颜色分层次。
 - 新增示例 [examples/insulator-demo](examples/insulator-demo)：README 截图就是用它生成的。
+
+</details>
 
 <details>
 <summary><b>v0.8</b></summary>

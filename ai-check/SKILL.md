@@ -1,6 +1,6 @@
 ---
 name: ai-check
-description: Generate reference AI-writing-rate self-check reports for Word (DOCX, DOC), WPS, RTF, ODT, Markdown, LaTeX (including multi-file theses), TXT or text-layer PDF papers (Chinese or English academic writing, journal papers and full theses), with a per-chapter breakdown, frequent writing patterns, repeated sentences, leftover chatbot text (reply phrases, citation markers, placeholders), an optional target rate with a revision order, and a Word copy with one comment per flagged passage; check a whole folder of papers with one summary table; re-check a revised version and show what changed; and, after explicit user confirmation, apply AI-assisted revisions to a new file (Word tracked changes for DOCX, a .diff for text sources). Use when the user asks to check a paper's AI-writing rate (AI率/AIGC率), create an AI-rate PDF/HTML report, reduce AI-writing style (降AI率) based on that report, or compare a revision with the original.
+description: Generate reference AI-writing-rate self-check reports for Word (DOCX, DOC), WPS, RTF, ODT, Markdown, LaTeX (including multi-file theses), TXT or text-layer PDF papers (Chinese or English academic writing, journal papers and full theses), with a per-chapter breakdown, frequent writing patterns, repeated sentences, leftover chatbot text (reply phrases, citation markers, placeholders), an optional target rate with a revision order, reports in Chinese or English, and a Word copy with one comment per flagged passage; check a whole folder of papers with one summary table; re-check a revised version and show what changed; and, after explicit user confirmation, apply AI-assisted revisions to a new file (Word tracked changes for DOCX, a .diff for text sources). Use when the user asks to check a paper's AI-writing rate (AI率/AIGC率), create an AI-rate PDF/HTML report, reduce AI-writing style (降AI率) based on that report, or compare a revision with the original.
 license: MIT
 compatibility: Requires Python 3.10+ with python-docx>=1.2 and reportlab>=4; PDF input also needs pypdf (optional). No network access needed. Only .doc, .wps, .rtf and .odt input needs Word, WPS or LibreOffice (or macOS textutil) for a local conversion to .docx.
 ---
@@ -87,6 +87,8 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
    ```
 
    `aigcValue` is 0–1, `verdict` is `ai` / `suspicious` / `human`, `sensitivity` is `low` / `medium` / `high`.
+   Write `reason` and `signals` in the language the user speaks with you, the same one for every chunk: the report, the
+   PDF and the Word comments come out in the language of the reasons (Chinese or English).
    Add a top-level `"judge": "<your model name>"` next to `results`: the report shows it, and a later
    `report --previous` notes when the two runs were judged by different models.
 4. Run `scripts/ai_check.py report <scan.json> <results.json> --out-dir <dir>` to generate an
@@ -101,6 +103,9 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
    carries a Word comment (批注) with the reference value, reason and signals, text unchanged
    (`annotatedDocxPath`; `--no-annotate` skips it). To make only that copy later, run
    `scripts/ai_check.py annotate <scan.json> <results.json> --out <copy.docx>`.
+   The report language follows the reasons; `summary.reportLanguage` says which one was used. `--lang zh` or `--lang en`
+   forces it, for example when an English report is needed for a co-author. It translates the report's own texts and signal
+   names, not the reasons: rewrite those in the results file as well.
    When the user names a target (e.g. "学校要求 20% 以下"), add `--target 0.2` (and `--chapter-target 0.3`
    for a per-chapter limit): the report adds `达标差距与优先修改清单` and the summary has `target`
    (gap, chapters over the limit) and `revisionPlan` (chunks to revise first, by flagged characters ×
@@ -179,6 +184,8 @@ separate Word files, several drafts):
    A document whose results do not cover every chunk is reported over its judged text and marked
    `partial` (部分判断) with its coverage; finish judging it when the user wants a full result.
    `--target 0.2` (and `--chapter-target`) adds a 达标 column and each paper's revision order.
+   Each report follows the language of its own reasons; the summary is in English only when every report is.
+   `--lang zh` or `--lang en` forces one language for all.
 
 ## Detection Guidance
 

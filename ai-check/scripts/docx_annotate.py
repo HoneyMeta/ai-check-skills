@@ -22,10 +22,13 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from ai_check import REPORT_MIN_VALUE, get_report_rows, hits_text, iter_body_paragraph_elements, paragraph_units, percent, w_tag  # noqa: E402
 from ai_rewrite_docx import XML_SPACE, locate_span, run_of  # noqa: E402
+from report_lang import L, T, join  # noqa: E402
 
 COMMENT_AUTHOR = "AI-check"
 COMMENT_INITIALS = "AC"
 VERDICT_LABELS = {"ai": "高 / ai", "suspicious": "疑似 / suspicious", "human": "低 / human"}
+VERDICT_LABELS_EN = {"ai": "high", "suspicious": "suspicious", "human": "low"}
+DISCLAIMER_EN = "Note: this is the reference opinion of the AI-check writing self-check, not a result of Turnitin, CNKI, VIP or any other platform."
 DISCLAIMER = "说明：AI-check 写作质量自查的参考意见，不是知网、维普、Turnitin 等平台的检测结果。"
 
 
@@ -79,16 +82,17 @@ def _locate(paragraphs: list[Any], text: str, start: int) -> tuple[int, int, int
 
 
 def comment_lines(result: Any, first: bool, hits: list[str] | None = None) -> list[str]:
-    lines = [f"AI-check 参考值 {percent(result.aigcValue)}（{VERDICT_LABELS.get(result.verdict, result.verdict)}）"]
+    value, verdict = percent(result.aigcValue), result.verdict
+    lines = [L(f"AI-check 参考值 {value}（{VERDICT_LABELS.get(verdict, verdict)}）", f"AI-check reference value {value} ({VERDICT_LABELS_EN.get(verdict, verdict)})")]
     if result.reason.strip():
-        lines.append(f"原因：{result.reason.strip()}")
-    signals = [signal.strip() for signal in result.signals if signal.strip()]
+        lines.append(L("原因：", "Reason: ") + result.reason.strip())
+    signals = [T(signal.strip()) for signal in result.signals if signal.strip()]
     if signals:
-        lines.append(f"信号：{'、'.join(signals)}")
+        lines.append(L("信号：", "Signals: ") + join(signals))
     if hits:
         lines.append(hits_text(hits[:3]))
     if first:
-        lines.append(DISCLAIMER)
+        lines.append(L(DISCLAIMER, DISCLAIMER_EN))
     return lines
 
 

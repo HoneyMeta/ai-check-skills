@@ -1,0 +1,13 @@
+{
+  "judge": "claude-opus-5-6",
+  "results": [
+    {"chunkId": "chunk-0001", "sensitivity": "medium", "aigcValue": 0.42, "verdict": "suspicious", "reason": "The first two sentences could open any energy paper; the last two give data, error and model size.", "signals": ["泛化套话:crucial role", "模板表达:In today's… opener"]},
+    {"chunkId": "chunk-0002", "sensitivity": "high", "aigcValue": 0.78, "verdict": "ai", "reason": "The opening paragraph stacks general claims without a source or a number. The second paragraph about the contract and the 97 days is specific and can stay.", "signals": ["泛化套话:LLM 高频词", "模板表达:意义拔高尾句", "句式节奏过于均匀"]},
+    {"chunkId": "chunk-0003", "sensitivity": "high", "aigcValue": 0.88, "verdict": "ai", "reason": "Colon reveal, \"not merely X; it Y\" and \"paving the way\" in four sentences, and nothing that says what the method does.", "signals": ["模板表达:冒号揭示句", "模板表达:否定递进句", "泛化套话:LLM 高频词"]},
+    {"chunkId": "chunk-0004", "sensitivity": "medium", "aigcValue": 0.48, "verdict": "suspicious", "reason": "The first paragraph compares concrete results with citations; the second names no study and no challenge.", "signals": ["泛化套话:LLM 高频词", "缺少具体信息"]},
+    {"chunkId": "chunk-0005", "sensitivity": "low", "aigcValue": 0.06, "verdict": "human", "reason": "Dates, counts and the reason for every exclusion.", "signals": []},
+    {"chunkId": "chunk-0006", "sensitivity": "low", "aigcValue": 0.1, "verdict": "human", "reason": "Full training settings and run time.", "signals": []},
+    {"chunkId": "chunk-0007", "sensitivity": "medium", "aigcValue": 0.55, "verdict": "suspicious", "reason": "The first paragraph is precise. The second claims robustness and generalisation \"across all scenarios\", although the paragraph above names two buildings without any gain.", "signals": ["效果表述缺少数据", "句首评价副词"]},
+    {"chunkId": "chunk-0008", "sensitivity": "high", "aigcValue": 0.72, "verdict": "ai", "reason": "The first paragraph repeats general value claims from the introduction; the limits in the second paragraph are concrete.", "signals": ["模板表达:In conclusion/summary", "泛化套话:LLM 高频词"]}
+  ]
+}

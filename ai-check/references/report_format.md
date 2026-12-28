@@ -2,6 +2,12 @@
 
 The generated report should be usable without EasyIdea and still familiar to EasyIdea users.
 
+Language: the labels below are those of the Chinese report. `scripts/report_lang.py` holds the English ones; the scan,
+results and summary JSON always keep the Chinese labels, so a re-check works across languages. `report --lang auto` (default)
+uses the language of the reasons (without any reason, the language of the paper), `--lang zh|en` forces one, and
+`reportLanguage` in the summary says which was used. New visible text needs both languages, through `L(zh, en)` or a label
+in `EN`. English text wraps at spaces and shortened quotes end between words.
+
 Required visible fields:
 
 - Report title: `AI-check / EasyIdea 论文AI率检测报告`
