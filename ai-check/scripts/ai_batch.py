@@ -346,7 +346,7 @@ def render_batch_html(summary: dict[str, Any], out_dir: Path) -> str:
             + f"<td>{links or html.escape(row.get('note', ''))}</td>"
             "</tr>"
         )
-    skipped = "".join(f"<li>{html.escape(item['path'])}{L("：", ": ")}{html.escape(one_language(item['reason']))}</li>" for item in summary.get("skipped", []))
+    skipped = "".join(f"<li>{html.escape(item['path'])}{L('：', ': ')}{html.escape(one_language(item['reason']))}</li>" for item in summary.get("skipped", []))
     return f"""<!doctype html>
 <html lang="{L("zh-CN", "en")}">
 <head>
