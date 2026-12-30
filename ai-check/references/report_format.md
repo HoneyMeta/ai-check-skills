@@ -43,6 +43,11 @@ Required visible fields:
   counts, and the note that this compares two runs of this self-check, not detector results
 - Frequent writing patterns (`高频写作模式`) from deterministic signals, at most 10 rows, with an
   `原文示例` column: the words that triggered the signal (`traceFeatures.signalExamples`)
+- Comparison with earlier writing (`与作者以往文章对比`) when the scan was made with `--own-writing`: the documents used with their
+  character counts, a table (`信号`, `以往`, `本文`, `对比`) of at most 12 signals that could be decided, `明显变多` before `以往就常用`,
+  each with the share of passages and the counts; then how many signals were too rare, the sentence length then and now, the
+  documents left out and why, and the note that a difference proves nothing. When nothing could be compared, only the
+  reason. Never any text of the old documents.
 - `结构提示：…` lines under the skipped-content note when the scan has `structureWarnings`
 - Repeated sentences (`前后重复表述`) when the scan found any, labelled as an in-document check
   rather than a plagiarism result
@@ -82,7 +87,8 @@ Annotated Word copy (DOCX sources, written by `report` unless `--no-annotate`):
 Summary JSON (`AI-check-EasyIdea-AI-rate-summary-<time>.json`) keeps `chapterRates`, `chunkValues`
 (chunkId, textHash, aigcValue, chapter), `skipped`, `coverage` and `createdAt`, so a later
 `report --previous` can compare against it. Since 0.6 it also has `generationResidue`,
-`judgmentWarnings`, `judge` (when given) and, with a target, `target` and `revisionPlan`.
+`judgmentWarnings`, `judge` (when given) and, with a target, `target` and `revisionPlan`. With `--own-writing` it also has
+`ownWriting`, copied from the scan.
 
 Batch summary (`ai_batch.py report`): `batch-summary.html`, `batch-summary.csv` (UTF-8 with BOM so
 Excel shows Chinese correctly) and `batch-summary.json`, one row per document sorted by reference AI

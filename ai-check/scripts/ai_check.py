@@ -1649,11 +1649,13 @@ def scan_docx(
     previous: dict[str, Any] | None = None,
     previous_results: Any | None = None,
     convert_dir: Path | None = None,
+    own_writing: list[Path] | None = None,
 ) -> dict[str, Any]:
     """Scan a DOCX, Markdown, LaTeX, TXT or PDF file (the name is kept for backwards compatibility).
 
     .doc, .wps, .rtf and .odt are converted to `<name>.converted.docx` in ``convert_dir`` (default: next to the
     source) and that copy is scanned: it becomes ``sourcePath``, and ``convertedFrom`` names the original.
+    ``own_writing``: files or folders the same author wrote earlier; adds ``ownWriting`` (see own_writing.py).
     """
     original = path
     converted: dict[str, Any] | None = None
@@ -1706,6 +1708,12 @@ def scan_docx(
         "generationResidue": find_generation_residue(normalize_paragraphs(text), path.suffix.lower().lstrip(".")),
         "structureWarnings": structure_warnings(chunk_dicts, metadata.get("extraction"), metadata.get("unclosedEnvironments"), converted),
     }
+    if own_writing:
+        from own_writing import add_comparison, judge_again
+
+        add_comparison(data, own_writing, include_tables=include_tables)
+        if recheck is not None:
+            judge_again(chunk_dicts, recheck, previous or {})
     if recheck is not None:
         data["recheck"] = {
             "carriedChunks": len(recheck["carriedResults"]),
@@ -2300,9 +2308,12 @@ HIGH_VALUE = 0.70
 def judgment_warnings(scan: dict[str, Any], results: list[Result]) -> list[dict[str, Any]]:
     """Checks on the assistant's own judgments: reasons, evidence and spread. Fix them before showing the report."""
     chunks = {str(chunk.get("chunkId") or ""): chunk for chunk in scan.get("chunks", [])}
-    few, strong, mismatch = [], [], []
+    few, strong, mismatch, habits = [], [], [], []
     for result in results:
         features = (chunks.get(result.chunkId) or {}).get("traceFeatures") or {}
+        own = (chunks.get(result.chunkId) or {}).get("ownWriting") or {}
+        if result.aigcValue >= HIGH_VALUE and own.get("habit") and not own.get("departs") and not own.get("unclear"):
+            habits.append(result.chunkId)
         if result.aigcValue >= HIGH_VALUE and (len(result.signals) < 2 or not result.reason):
             few.append(result.chunkId)
         if result.aigcValue >= HIGH_VALUE and len(features.get("mitigatingSignals") or []) >= 3 and not features.get("riskSignals"):
@@ -2321,6 +2332,10 @@ def judgment_warnings(scan: dict[str, Any], results: list[Result]) -> list[dict[
                 f"{shown(strong)}：AIGC 值 ≥ 0.70，但脚本没找到风险信号，却有三种以上具体证据（引用、数据、方法名等）。请复核。",
                 f"{shown(strong)}: AIGC value ≥ 0.70, but the script found no risk signal and at least three kinds of concrete evidence (citations, data, method names …). Check again.")}
         )
+    if habits:
+        warnings.append({"kind": "high_value_only_habits", "chunkIds": habits, "message": L(
+            f"{shown(habits)}：AIGC 值 ≥ 0.70，但脚本找到的信号都是作者以往就常用的写法。请看有没有别的依据，没有就降低数值。",
+            f"{shown(habits)}: AIGC value ≥ 0.70, but every signal the script found is a habit of the author. Look for other evidence, or lower the value.")})
     if len(results) >= 10:
         values = [result.aigcValue for result in results]
         common = max(set(values), key=values.count)
@@ -2713,6 +2728,15 @@ def html_extra_sections(summary: dict[str, Any]) -> str:
             for item in signals
         ]
         parts.append(html_section(L("高频写作模式", "Frequent writing patterns"), html_table([(L("信号", "Signal"), "30%"), (L("出现片段数", "Chunks"), "11%"), (L("原文示例", "Example"), ""), (L("示例片段", "Found in"), "20%")], body), L("脚本统计，供改写参考", "counted by the script, as hints for revision")))
+    if summary.get("ownWriting"):
+        from own_writing import report_section
+
+        own = report_section(summary["ownWriting"])
+        body = [f'<tr><td>{html.escape(name)}</td><td class="num">{html.escape(before)}</td><td class="num">{html.escape(now)}</td><td><span class="tag {key}">{html.escape(label)}</span></td></tr>'
+                for name, before, now, label, key in own["rows"]]
+        parts.append(html_section(own["title"], f'  <p class="lead">{html.escape(own["lead"])}</p>\n'
+                                  + (html_table([(L("信号", "Signal"), ""), (L("以往", "Earlier"), "22%; text-align: right"), (L("本文", "This paper"), "22%; text-align: right"), (L("对比", "Compared"), "18%")], body) + "\n" if body else "")
+                                  + "\n".join(f'  <p class="note">{html.escape(line)}</p>' for line in [*own["lines"], own["note"]] if line)))
     repetition = summary.get("internalRepetition") or []
     if repetition:
         body = [
@@ -3306,6 +3330,22 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
                   para(join(item["examples"]), small_style)] for item in signals],
                 [0.3, 0.11, 0.37, 0.22], numeric=(1,),
             ))
+        if summary.get("ownWriting"):
+            from own_writing import report_section
+
+            own = report_section(summary["ownWriting"])
+            tier_ink = {key: ink_hex for _floor, key, _label, ink_hex, _tint, _share in RISK_TIERS}
+            story += h2(own["title"])
+            story += [para(own["lead"], cell_style), Spacer(1, 2 * mm)]
+            if own["rows"]:
+                story.append(grid(
+                    [L("信号", "Signal"), L("以往", "Earlier"), L("本文", "This paper"), L("对比", "Compared")],
+                    [[para(name, cell_style), para(before, num_style), para(now, num_style), Paragraph(f'<font color="{tier_ink[key]}">{safe(label)}</font>', wrap(cell_style, label))] for name, before, now, label, key in own["rows"]],
+                    [0.38, 0.22, 0.22, 0.18], numeric=(1, 2),
+                ))
+                story.append(Spacer(1, 1.5 * mm))
+            story += [para(line, small_style) for line in own["lines"]]
+            story += [Spacer(1, 1 * mm), para(own["note"], small_style)] if own["note"] else []
         repetition = summary.get("internalRepetition") or []
         if repetition:
             story += h2(L("前后重复表述", "Repeated sentences") + count_note(len(repetition)), L("仅同文比对，不是查重结果", "within this paper only; not a plagiarism check"))
@@ -3451,6 +3491,8 @@ def _write_report(scan: dict[str, Any], results: list[Result], duplicates: list[
     if judges:
         summary["judge"] = " / ".join(judges)
     summary["judgmentWarnings"] = judgment_warnings(scan, results)
+    if scan.get("ownWriting"):
+        summary["ownWriting"] = scan["ownWriting"]
     if target is not None or chapter_target is not None:
         summary.update(target_plan(rows, summary, target, chapter_target))
     if duplicates:
@@ -3605,6 +3647,10 @@ def write_sheets(scan: dict[str, Any], out_dir: Path, pack_chars: int = 12000, o
             f"每段都要在 {json_path.name} 里填 aigcValue（0–1，低值也要填）、verdict、sensitivity、reason、signals。",
             "",
         ]
+        if scan.get("ownWriting"):
+            from own_writing import sheet_header, sheet_lines
+
+            lines += sheet_header(scan)
         for chunk in pack:
             features = chunk.get("traceFeatures") or {}
             where = " › ".join(chunk.get("sectionPath") or []) or section_label(chunk)
@@ -3618,6 +3664,8 @@ def write_sheets(scan: dict[str, Any], out_dir: Path, pack_chars: int = 12000, o
                 lines.append(f"- 缓和信号：{'、'.join(features['mitigatingSignals'])}")
             if features.get("contextNotes"):
                 lines.append(f"- 上下文提示：{'、'.join(features['contextNotes'])}")
+            if chunk.get("ownWriting"):
+                lines += sheet_lines(chunk, scan)
             if chunk.get("previousValue") is not None:
                 lines.append(f"- 上次判断（仅供参考）：{chunk['previousValue']}")
             lines += ["", str(chunk.get("text") or ""), ""]
@@ -3649,6 +3697,7 @@ def command_scan(args: argparse.Namespace) -> int:
         previous=previous,
         previous_results=previous_results,
         convert_dir=Path(args.out).resolve().parent if args.out else None,
+        own_writing=[Path(path) for path in args.own_writing or []],
     )
     carried_path = ""
     recheck = data.get("recheck")
@@ -3677,6 +3726,12 @@ def command_scan(args: argparse.Namespace) -> int:
     for key in ("convertedFrom", "includedFiles", "missingIncludes", "extraction"):
         if data.get(key):
             brief[key] = data[key]
+    if data.get("ownWriting"):
+        from own_writing import brief as own_writing_brief
+
+        brief["ownWriting"] = own_writing_brief(data["ownWriting"])
+        for warning in brief["ownWriting"].get("warnings", []):
+            print(f"AI-check own writing: {warning}", file=sys.stderr)
     if recheck is not None:
         brief["carriedChunks"] = recheck["carriedChunks"]
         brief["changedChunkIds"] = recheck["changedChunkIds"]
@@ -3754,6 +3809,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--exclude-section", action="append", metavar="REGEX", help="leave out chunks whose chapter › section path matches (repeatable)")
     scan.add_argument("--previous", metavar="SCAN_JSON", help="re-check: the scan JSON of the earlier version")
     scan.add_argument("--previous-results", metavar="RESULTS_JSON", help="re-check: results of the earlier version; unchanged chunks keep them")
+    scan.add_argument("--own-writing", action="extend", nargs="+", metavar="PATH", help="papers, theses or reports (files or folders) the same author wrote earlier without AI: shows which signals are the author's habit")
     scan.set_defaults(func=command_scan)
 
     report = sub.add_parser("report", help="render HTML/PDF report from scan JSON and assistant results JSON")

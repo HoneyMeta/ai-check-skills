@@ -22,8 +22,8 @@ rewrites only after you confirm.</p>
 </div>
 
 > [!TIP]
-> **New in v0.11**: reports in English. The HTML and PDF report, the comments in the Word copy and the batch summary follow
-> the language in which the assistant writes its reasons, or the one you ask for. [Read more →](#-new-in-v011)
+> **New in v0.12**: comparison with your own earlier writing. If you worry that your natural style is taken for AI, add papers you
+> wrote before without AI; the report separates what you have always done from what is new. [Read more →](#-new-in-v012)
 
 AI-check Skills is an open-source agent skill (Codex, Claude Code, OpenCode, …) for AI-writing
 self-check reports, AI-writing style reduction, and cleanup of repeated sentences in academic papers.
@@ -83,6 +83,7 @@ and only write a rewritten DOCX after you approve the replacement plan. Other pr
 Use ai-check-skills on C:\papers\thesis\main.tex (chapters are in the chapters folder).
 Use ai-check-skills to check every paper in C:\papers\class-2026 and give me a summary table.
 I revised the paper per the report: re-check C:\papers\main.v2.docx, judge only what changed and compare with last time.
+Check C:\papers\main.docx and compare it with my own earlier papers in C:\papers\old: which of these are just my habits?
 Check only chapters 3 and 4.
 ```
 
@@ -101,6 +102,9 @@ Check only chapters 3 and 4.
 - Context notes for formulaic but legitimate wording (thesis roadmaps, procedures with parameters, symbol
   definitions, quotation-heavy passages, chapter summaries), so genre conventions are not mistaken for AI
   style. The English abstract of a Chinese thesis is judged on its own.
+- **Comparison with the author's earlier writing** (`--own-writing`): give it papers, theses or reports the author wrote without
+  AI, and every signal is compared then and now. A habit is not counted as a sign of AI; something clearly more frequent is
+  marked for a closer look. Only counts of the old text are kept.
 - Splits long academic text into reviewable chunks.
 - Extracts explainable AI-writing signals such as template phrases, dense connectors, generic
   claims, and uniform sentence rhythm. New in v0.3: "不是…而是…" / "It's not just X, it's Y"
@@ -146,6 +150,32 @@ DOCX-to-PDF or screenshot rendering. Only the old formats `.doc`, `.wps`, `.rtf`
 The scripts do not call AI models and do not produce a final AI probability by themselves. The AI
 assistant remains responsible for judgment and rewriting so the user can see the reasoning.
 
+## 🆕 New in v0.12
+
+A paper can be compared with what its author wrote earlier, to reduce false alarms. The chunking and the rate formula are
+unchanged, and without the option all output is the same as in v0.11.
+
+- **How**: tell the assistant "compare it with my earlier papers" and name files or a folder, or run
+  `scan paper.docx --own-writing old1.docx old2.pdf old-papers/`. Every format that can be checked works. Use texts you wrote
+  yourself without AI; the tool cannot verify that.
+- **What you get**: a report section with the signals that were already common before, those that are clearly more frequent now
+  (with the share of passages), and the sentence length then and now. The assistant sees the same for every passage: a habit
+  is no evidence of AI, and a change only calls for a closer look. Another topic, a co-author or a language editor can cause
+  it, so it proves nothing.
+- **How much old text**: at least 15,000 characters in English (without spaces, about 3,000 words) or 8,000 in Chinese. With less,
+  most signals cannot be called a habit or not, and the tool says so instead of comparing. Only text in the same language counts.
+  Two or three papers are better than one.
+- **What is kept out**: drafts and copies of the paper itself and duplicates are left out and named; an old thesis that contains the paper
+  only loses the common passages; unreadable files are listed. The old text is not written to the scan or the report, only counts and file names.
+- **How well it works**: tested on open-access texts from before 2021. English, 30 authors and 131 papers: in a later paper by
+  the same author 70% of the signals are recognised as habits and 4% are marked as clearly more frequent; against another
+  author's papers it is 57% and 23%. Two thirds of these signals are the even sentence rhythm; without it the figures are 33%
+  and 6% against 22% and 23%, so most single phrases stay undecided. So it reduces false alarms but cannot tell who wrote a text. The Chinese test had only 22
+  authors with little text (50% and 0%; another author 21% and 12%), so it is less certain.
+- A paper that was already checked can be compared later: scan again with the old files and `--previous`, and only the affected
+  passages are judged again. Batch mode does not have the option yet.
+- Also fixed: a PDF with a line that starts or ends with a superscript digit (`¹`) stopped the scan with an error.
+
 ## 🆕 New in v0.11
 
 Reports in English. Judging and the rate formula are unchanged, and so is the content of Chinese reports.
@@ -161,7 +191,8 @@ Reports in English. Judging and the rate formula are unchanged, and so is the co
 - New example [examples/load-forecast-en](examples/load-forecast-en), which produced the screenshot above. The tests now run
   on Windows, macOS and Linux.
 
-## 🆕 New in v0.10
+<details>
+<summary><b>New in v0.10</b></summary>
 
 Papers in old formats can be checked directly. Judging and the rate formula are unchanged, and `.docx` and the other
 formats are read exactly as before.
@@ -178,6 +209,8 @@ formats are read exactly as before.
   the paper as `.docx` in Word, WPS or Pages.
 - Tested with real files on Word 2010, current Word, LibreOffice and `textutil`. The WPS conversion is written but has not
   been tried on a computer with WPS yet; please open an issue if it fails.
+
+</details>
 
 <details>
 <summary><b>New in v0.9</b></summary>

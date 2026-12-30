@@ -72,7 +72,7 @@ def _number_chain(lines: list[str], leading: bool) -> list[tuple[int, int]]:
             break
         for width in (4, 3, 2, 1):
             token = lines[start][:width] if leading else lines[start][-width:]
-            if len(lines[start]) <= width or not token.isdigit() or (width > 1 and token[0] == "0"):
+            if len(lines[start]) <= width or not token.isdecimal() or (width > 1 and token[0] == "0"):
                 continue
             value, chain = int(token), [(start, width)]
             for index in range(start + 1, len(lines)):

@@ -1,6 +1,6 @@
 ---
 name: ai-check
-description: Generate reference AI-writing-rate self-check reports for Word (DOCX, DOC), WPS, RTF, ODT, Markdown, LaTeX (including multi-file theses), TXT or text-layer PDF papers (Chinese or English academic writing, journal papers and full theses), with a per-chapter breakdown, frequent writing patterns, repeated sentences, leftover chatbot text (reply phrases, citation markers, placeholders), an optional target rate with a revision order, reports in Chinese or English, and a Word copy with one comment per flagged passage; check a whole folder of papers with one summary table; re-check a revised version and show what changed; and, after explicit user confirmation, apply AI-assisted revisions to a new file (Word tracked changes for DOCX, a .diff for text sources). Use when the user asks to check a paper's AI-writing rate (AI率/AIGC率), create an AI-rate PDF/HTML report, reduce AI-writing style (降AI率) based on that report, or compare a revision with the original.
+description: Generate reference AI-writing-rate self-check reports for Word (DOCX, DOC), WPS, RTF, ODT, Markdown, LaTeX (including multi-file theses), TXT or text-layer PDF papers (Chinese or English academic writing, journal papers and full theses), with a per-chapter breakdown, frequent writing patterns, repeated sentences, leftover chatbot text (reply phrases, citation markers, placeholders), an optional target rate with a revision order, reports in Chinese or English, a Word copy with one comment per flagged passage, and a comparison with the author's own earlier writing; check a whole folder of papers with one summary table; re-check a revised version and show what changed; and, after explicit user confirmation, apply AI-assisted revisions to a new file (Word tracked changes for DOCX, a .diff for text sources). Use when the user asks to check a paper's AI-writing rate (AI率/AIGC率), create an AI-rate PDF/HTML report, reduce AI-writing style (降AI率) based on that report, or compare a revision with the original.
 license: MIT
 compatibility: Requires Python 3.10+ with python-docx>=1.2 and reportlab>=4; PDF input also needs pypdf (optional). No network access needed. Only .doc, .wps, .rtf and .odt input needs Word, WPS or LibreOffice (or macOS textutil) for a local conversion to .docx.
 ---
@@ -60,6 +60,9 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
    in LaTeX that is everything after `\appendix` or the bibliography command, so a thesis with one
    bibliography per chapter needs it),
    `--only-section 第三章` / `--exclude-section 1.4` (repeatable; matches any part of the section path).
+   `--own-writing <old files or folders>` compares the signals with papers, theses or reports the same author wrote
+   earlier without AI (put it after the paper's path; see "The Author's Own Earlier Writing"). Use it when the user gives
+   such files; offer it when the user says a flagged style is simply how they write.
    PDF: only PDFs with a text layer (exported from Word/LaTeX) work; scanned PDFs are refused (no OCR).
    Running headers, footers, page numbers and margin line numbers (submission manuscripts) are removed,
    spaced-out Chinese ("特 征 提 取") is closed up and wrapped lines rejoined, but extraction is
@@ -112,8 +115,8 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
    value, with the estimated rate after each). It is an estimate on this tool's values only.
    The printed summary leaves out `chunkValues`; the file at `summaryPath` has it.
    Read `judgmentWarnings` in the output (also printed to stderr): a high value without reasons or with
-   strong evidence and no risk signal, verdicts that contradict values, or nearly identical values for
-   every chunk. Re-judge those chunks and run `report` again before showing the report.
+   strong evidence and no risk signal, a high value resting only on the author's habits, verdicts that contradict values, or
+   nearly identical values for every chunk. Re-judge those chunks and run `report` again before showing the report.
 5. If `generationResidue` is not empty, show it first: chatbot reply phrases (以下是为您润色后的…,
    "Here is the revised version"), citation markers pasted from an assistant (`oaicite`,
    `contentReference`, `turn0search3`, `【4†source】`, `utm_source=chatgpt.com`), unfilled placeholders
@@ -152,6 +155,38 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
    citations, large deletions). Fix flagged items before calling the revision done. Say that this is
    a script self-check, not a detector score.
 
+## The Author's Own Earlier Writing
+
+`scan <paper> --out <scan.json> --own-writing old1.docx old2.pdf old-papers/` runs the same signal scan on the old documents
+and counts how often each signal occurs there. The scan then has `ownWriting` (documents used and left out, one row per
+signal with both frequencies, sentence length then and now), every passage has `ownWriting` with three lists, the judging
+packs show them, and the report gets the section `与作者以往文章对比` / `Compared with the author's earlier writing`. It is only a
+hint for you: no value or rate changes by itself.
+
+- `habit` (作者以往就常用): in the old writing at least half as often as in this paper. This signal is not evidence of AI:
+  do not count it, and do not name it as the reason for a value. Judge what remains (generic claims, nothing specific to the
+  study). A passage whose signals are all habits needs another concrete reason for a medium or high value.
+- `departs` (比作者以往明显多): at least twice as often as in the old writing, and too often for chance. Something to look at,
+  not proof: another topic, genre, co-author or a language editor also changes a style. Read the passage; when it is
+  concrete, the value stays low. Never write that a departure shows AI use.
+- `unclear` (出现太少): too rare to compare. It means nothing in either direction; judge as usual.
+- Only text in the paper's main language is compared, so the English abstract of a Chinese thesis has no `ownWriting`.
+- Read `ownWriting.status` and `ownWriting.warnings` in the output and tell the user which documents were used. With
+  `not_compared` (at least 8,000 Chinese or 15,000 English characters of old text are needed; old text in another
+  language does not count; a draft or copy of this paper is left out, a much longer thesis only loses the passages it shares
+  with the paper) judge without the comparison and pass the reason on.
+  At the minimum about half of the signals (English) or a quarter (Chinese) can be decided; two or three papers are better.
+- Old files can be any format the scanner reads. A file that cannot be read is listed with the reason: tell the user.
+  The old text is not copied anywhere, only counts and file names; do not quote it either.
+- Ask whether the old documents are the author's own and written without AI (papers from before 2023 are the safest). The
+  tool cannot check that. Papers with several authors show a mixed style.
+- Sentence length is shown for orientation only. Two papers of one person often differ by 2 to 4 words (English) or 8 to 11
+  characters (Chinese) on average.
+- After a check without old writing, run `scan` again with `--own-writing` and `--previous`/`--previous-results`: passages
+  for which the comparison says something come back in `changedChunkIds` with the earlier value as `previousValue`; the
+  others keep their judgment. Pass `--own-writing` again at every later re-check. `ai_batch.py` does not have the option.
+- It does not tell who wrote a text: papers by other people share many of the same habits.
+
 ## Re-check a Revised Version
 
 Use when the user revised the paper (by hand or with step 8) and wants to see what changed:
@@ -160,6 +195,7 @@ Use when the user revised the paper (by hand or with step 8) and wants to see wh
    Chunks whose text is unchanged (same `textHash`) keep the earlier judgment: they go to
    `<scan2>.carried-results.json`, and `changedChunkIds` lists the chunks to judge again. A lightly
    edited chunk shows the earlier value as `previousValue`; it is a hint, judge the new text afresh.
+   When the first scan used `--own-writing`, give the same files again.
 2. Judge only the changed chunks (`sheet <scan2.json> --out-dir <packs> --only-changed` writes packs for
    just those) and save them, e.g. `results2-new.json`.
 3. `scripts/ai_check.py report <scan2.json> <scan2>.carried-results.json results2-new.json --out-dir <dir> --previous <first report's summary JSON>`.

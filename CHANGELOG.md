@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.12.0 (2026-12-30)
+
+Comparison with the author's own earlier writing, to reduce false alarms: a natural style is easily taken for AI writing.
+The chunking and the rate formulas are unchanged; without the new option every output is the same as in 0.11.0.
+
+- `scan <paper> --own-writing old1.docx old2.pdf old-papers/` runs the same signal scan on papers, theses or reports the author
+  wrote earlier without AI (any format the scanner reads; folders with their subfolders). The scan gets `ownWriting`: for
+  every signal the share of passages and the number per 10,000 characters then and now, and the sentence length then and now.
+  Only the main language of the paper is compared. The new code is in `own_writing.py`.
+- Each passage lists which of its signals are a `habit` of the author, which `departs` from the earlier writing and which are too
+  rare to compare (`unclear`). The judging packs show the lists with the counts. The assistant still judges: a habit is not
+  evidence of AI, a departure is something to look at, not proof.
+- The report (HTML and PDF, both languages) has one more section with the comparison. `judgmentWarnings` has
+  `high_value_only_habits`: a value of 0.70 or more although every signal the script found is a habit.
+- With `--previous`, unchanged passages for which the comparison is new or different are judged again; the earlier value is shown
+  as a hint.
+- Not compared, with the reason: less than 8,000 Chinese or 15,000 English characters of old text, or old text in another
+  language. Left out and listed: a draft or copy of the paper itself (40% or more common text), the shorter one of two old documents
+  with the same text, files that cannot be read. An old document at least twice as long that contains the paper (a thesis), or only a
+  few passages of it, is used without the common passages. The old text is never written to the scan, the packs or the report,
+  only counts and file names.
+- How the limits were chosen. Material: open-access papers from before 2021, 30 authors with one to six single-author papers
+  each in English; for Chinese 22 authors, mostly articles of a statistics site and only a few journal papers, with little text
+  per author. Each paper was compared with the earlier papers of the same author and with those of other authors (five in English,
+  all in Chinese):
+
+  | Signals found in the paper | habit | departs | undecided |
+  | --- | --- | --- | --- |
+  | English, same author (131 papers) | 70% | 4% | 25% |
+  | English, another author | 57% | 23% | 20% |
+  | Chinese, same author (22 comparisons) | 50% | 0% | 50% |
+  | Chinese, another author | 21% | 12% | 68% |
+
+  The limits (habit: two old passages and half the share; departure: twice the share and less than a 5% chance) were set on 17 of
+  the English authors; the other 13 gave 71% / 3% / 25% and 55% / 23% / 21%. The two exceptions below were decided on all 30. Two
+  thirds of the English signals are the even sentence rhythm; without it the shares are 33% / 6% / 62% for the same author and
+  22% / 23% / 55% for another, so most single phrases stay undecided. In the two fictional AI-written examples of this
+  repository 95% (English) and 56% (Chinese) of the signals depart from the writing of these authors; those texts were written to
+  show the signals, so this is not a detection rate.
+- What the data did not support: `缺少具体信息` (no specific details) looked new in 31% of its occurrences in genuine papers of the same
+  author, because it depends on recognising section titles, so it is never called a departure. `泛化套话:LLM 高频词` (words LLMs overuse)
+  as one signal hardly told authors apart (a habit in 40% against 29%); it is now a habit only when the same words occur in the old
+  writing (22% against 6%). In Chinese the even sentence rhythm did not tell authors apart. Many habits are shared by most
+  authors, so the comparison cannot say who wrote a text.
+- PDF: a text line starting or ending with a superscript digit (`¹`) no longer stops the scan with an error.
+
 ## 0.11.0 (2026-12-27)
 
 Reports in English. Judging, the chunking and the rate formulas are unchanged, and Chinese reports say the same as before.

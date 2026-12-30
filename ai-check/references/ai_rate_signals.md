@@ -125,7 +125,14 @@ increase AI-writing style.
 - Judgment warnings (`judgmentWarnings`): checks on the assistant's own values: `high_value_few_signals`
   (≥ 0.70 with no reason or fewer than two signals), `high_value_strong_evidence` (≥ 0.70, three or more
   mitigating signals and no risk signal), `flat_values` (80% or more of 10+ chunks share one value) and
-  `verdict_value_mismatch` (`human` at ≥ 0.45 or `ai` below 0.45).
+  `verdict_value_mismatch` (`human` at ≥ 0.45 or `ai` below 0.45). With `--own-writing` also `high_value_only_habits`
+  (≥ 0.70 although every signal the script found is a habit of the author).
+- Own earlier writing (`scan --own-writing`): share of passages with each signal in the old documents and in the paper.
+  Habit: at least two old passages and at least half the paper's share. Departure: at least twice the old share, with less than
+  a 5% chance of so many hits at the old frequency. Everything else is undecided. A single template phrase or stock claim that is
+  too rare follows its group (all template phrases, all stock claims). `泛化套话:LLM 高频词` is a habit only when every listed word
+  of the passage occurs in the old writing: `leverage` in an old paper does not explain `delve`. `缺少具体信息` is never called a
+  departure, because it depends on recognising the section titles of the old file.
 
 - Internal repetition (前后重复表述): near-identical sentences of similar length that appear twice in
   the same paper (shingle containment >= 0.8). Common causes are the abstract copied into the
