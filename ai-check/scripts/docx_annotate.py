@@ -81,7 +81,7 @@ def _locate(paragraphs: list[Any], text: str, start: int) -> tuple[int, int, int
     return None
 
 
-def comment_lines(result: Any, first: bool, hits: list[str] | None = None) -> list[str]:
+def comment_lines(result: Any, first: bool, hits: list[str] | None = None, second: str = "") -> list[str]:
     value, verdict = percent(result.aigcValue), result.verdict
     lines = [L(f"AI-check 参考值 {value}（{VERDICT_LABELS.get(verdict, verdict)}）", f"AI-check reference value {value} ({VERDICT_LABELS_EN.get(verdict, verdict)})")]
     if result.reason.strip():
@@ -91,12 +91,15 @@ def comment_lines(result: Any, first: bool, hits: list[str] | None = None) -> li
         lines.append(L("信号：", "Signals: ") + join(signals))
     if hits:
         lines.append(hits_text(hits[:3]))
+    if second:
+        lines.append(second)
     if first:
         lines.append(L(DISCLAIMER, DISCLAIMER_EN))
     return lines
 
 
-def annotate_docx(source: Path, scan: dict[str, Any], results: list[Any], output: Path) -> dict[str, Any]:
+def annotate_docx(source: Path, scan: dict[str, Any], results: list[Any], output: Path, *, second: dict[str, Any] | None = None, second_judge: str = "") -> dict[str, Any]:
+    """``second``: {chunkId: result} of another judge; every comment then has one line with that value."""
     try:
         from docx import Document  # type: ignore
         from docx.text.run import Run  # type: ignore
@@ -147,7 +150,12 @@ def annotate_docx(source: Path, scan: dict[str, Any], results: list[Any], output
         if first_run is None or last_run is None:
             unanchored.append(group["chunkId"])
             continue
-        lines = comment_lines(group["result"], first=not annotated, hits=group["hits"])
+        other = ""
+        if second is not None:
+            from second_opinion import comment_line
+
+            other = comment_line(second.get(group["chunkId"]), second_judge)
+        lines = comment_lines(group["result"], first=not annotated, hits=group["hits"], second=other)
         comment = document.add_comment(
             [Run(first_run, None), Run(last_run, None)], text=lines[0], author=COMMENT_AUTHOR, initials=COMMENT_INITIALS
         )

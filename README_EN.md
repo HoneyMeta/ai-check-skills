@@ -22,8 +22,8 @@ rewrites only after you confirm.</p>
 </div>
 
 > [!TIP]
-> **New in v0.12**: comparison with your own earlier writing. If you worry that your natural style is taken for AI, add papers you
-> wrote before without AI; the report separates what you have always done from what is new. [Read more →](#-new-in-v012)
+> **New in v0.13**: a second opinion. Let another AI judge the same passages and compare: revise first what both flag, and read for
+> yourself what only one flags. The HTML report can now be filtered, and you can tick off what you have revised. [Read more →](#-new-in-v013)
 
 AI-check Skills is an open-source agent skill (Codex, Claude Code, OpenCode, …) for AI-writing
 self-check reports, AI-writing style reduction, and cleanup of repeated sentences in academic papers.
@@ -84,6 +84,8 @@ Use ai-check-skills on C:\papers\thesis\main.tex (chapters are in the chapters f
 Use ai-check-skills to check every paper in C:\papers\class-2026 and give me a summary table.
 I revised the paper per the report: re-check C:\papers\main.v2.docx, judge only what changed and compare with last time.
 Check C:\papers\main.docx and compare it with my own earlier papers in C:\papers\old: which of these are just my habits?
+Let another AI judge it too, and compare the two.
+The replies of the other AI are in C:\papers\second (it was Gemini). Make the report again with them.
 Check only chapters 3 and 4.
 ```
 
@@ -105,6 +107,11 @@ Check only chapters 3 and 4.
 - **Comparison with the author's earlier writing** (`--own-writing`): give it papers, theses or reports the author wrote without
   AI, and every signal is compared then and now. A habit is not counted as a sign of AI; something clearly more frequent is
   marked for a closer look. Only counts of the old text are kept.
+- **A second opinion by another AI** (`--second`): writes messages you can send to any other AI, reads the saved replies and adds a
+  section that compares the two judgments. The AI rate stays the first one's. Agreement does not prove who wrote a text; it helps to
+  decide what to look at first.
+- **The HTML report as a work list**: filter the passages by risk, jump from the position strip to a passage, and tick what
+  you have revised. The ticks stay in your own browser.
 - Splits long academic text into reviewable chunks.
 - Extracts explainable AI-writing signals such as template phrases, dense connectors, generic
   claims, and uniform sentence rhythm. New in v0.3: "不是…而是…" / "It's not just X, it's Y"
@@ -150,6 +157,38 @@ DOCX-to-PDF or screenshot rendering. Only the old formats `.doc`, `.wps`, `.rtf`
 The scripts do not call AI models and do not produce a final AI probability by themselves. The AI
 assistant remains responsible for judgment and rewriting so the user can see the reasoning.
 
+## 🆕 New in v0.13
+
+Another AI can judge the paper independently, and the report shows where the two agree and where they do not. The chunking and the rate
+formula are unchanged. Without the option the JSON files, the PDF and the annotated Word copy are the same as in v0.12, and the HTML report only
+gains the filter and the tick boxes.
+
+- **How**: tell the assistant "let another AI judge it too, and compare". It writes `chat-01.txt`, `chat-02.txt`, …; each file is one
+  message (about 9,000 English or 5,000 Chinese characters of text) with the rules, the passages and the form to fill in, without the first values and
+  reasons. Send each file in a new chat to an AI from another vendor, save the whole replies as `reply-01.txt`, … in the same folder, and
+  ask for the report again. The commands are `sheet scan.json --for-chat --out-dir second` and
+  `report scan.json results.json --second second --out-dir report`.
+- **No need to clean up the replies**: polite text around the JSON, code fences, several blocks, extra commas and curly or full-width
+  quotes are read. A value that is not clear is not guessed; you are told which passages are missing. Part of the paper is enough, and the
+  report says how much of the text the comparison covers.
+- **What you get**: a section with both rates, the share of the text flagged both times, only once and neither time, both rates per section, and the
+  passages that differ most with both reasons. The passages table and the Word comments give the second value too.
+- **What it means**: agreement does not prove that a text was written by AI, nor that it was not; two models can share a bias. Revise first
+  what both flag; when only one flags a passage, read it and decide. The same model twice only shows how stable it is, and the
+  report says so.
+- **Keep in mind**: sending the messages to a chat website hands the text to that company, so think first about unpublished or
+  confidential papers. Batch mode does not have the option yet. We tested with hand-written and randomly damaged replies, not with
+  the chat websites themselves; if a reply cannot be read, please open an issue.
+- **The HTML report as a work list**: filter the passages by high, medium or low risk, or show only those flagged both times when there is a
+  second judgment; click the position strip to jump to a passage; tick `Revised` and see how many are done, also after closing the page.
+  The ticks stay in this browser, do not travel with the file and do not change the rate. No network access; the controls are not printed.
+
+![Second opinion: two judgments compared](docs/assets/second-opinion-en.png)
+
+The picture comes from [examples/load-forecast-en](examples/load-forecast-en) (a fictional paper). The second judge is another Claude model that
+saw only the pack, not the first results. Both flag the same passages, which is easier here than in a real paper: the text puts stock
+phrases next to concrete passages, and both models are Claude. Real papers may well show more differences.
+
 ## 🆕 New in v0.12
 
 A paper can be compared with what its author wrote earlier, to reduce false alarms. The chunking and the rate formula are
@@ -176,7 +215,8 @@ unchanged, and without the option all output is the same as in v0.11.
   passages are judged again. Batch mode does not have the option yet.
 - Also fixed: a PDF with a line that starts or ends with a superscript digit (`¹`) stopped the scan with an error.
 
-## 🆕 New in v0.11
+<details>
+<summary><b>New in v0.11</b></summary>
 
 Reports in English. Judging and the rate formula are unchanged, and so is the content of Chinese reports.
 
@@ -190,6 +230,8 @@ Reports in English. Judging and the rate formula are unchanged, and so is the co
 - English text wraps between words, quotes are not cut inside a word, and in the PDF the risk tag is centred over the value.
 - New example [examples/load-forecast-en](examples/load-forecast-en), which produced the screenshot above. The tests now run
   on Windows, macOS and Linux.
+
+</details>
 
 <details>
 <summary><b>New in v0.10</b></summary>

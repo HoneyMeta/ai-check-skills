@@ -25,7 +25,7 @@ Required visible fields:
   the flagged rows), width by characters, colour and bar height by tier — not flagged (< 0.30, thin grey line),
   低风险 0.30–0.45, 中风险 0.45–0.75, 高风险 ≥ 0.75; unjudged chunks of a partial report are dashed boxes. Chapter starts
   are marked below, with the name, a shortened name or the chapter number, whichever fits. In HTML a block links to
-  the first row of its chunk in the passages table (`id="chunk-0001"`); no script.
+  the first row of its chunk in the passages table (`id="chunk-0001"`), as a plain link that works without a script.
 - Generation residue (`生成痕迹残留（提交前请处理）`, n 处) when the scan found any: one row per
   residue with its kind and the surrounding text; placed first, before the chapter breakdown
 - Target block (`达标差距与优先修改清单`) when `report --target` / `--chapter-target` is given: the gap,
@@ -48,16 +48,32 @@ Required visible fields:
   each with the share of passages and the counts; then how many signals were too rare, the sentence length then and now, the
   documents left out and why, and the note that a difference proves nothing. When nothing could be compared, only the
   reason. Never any text of the old documents.
+- Second opinion (`第二意见：两次判断对比`, for the same model `同一个模型判断两次的对比`) when `report --second` is given, after the
+  re-check comparison: one sentence with the second judge, the coverage, the gap between the two rates, the share of the text
+  both see the same way and the mean difference of the values; both rates side by side with the judge names; a bar with the shares
+  `两次都标出`, `只有第一次标出`, `只有第二次标出`, `两次都没标出`; both rates per chapter; then `差别较大的段落`: passages flagged only
+  once, and passages flagged both times whose values differ by 0.10 or more, largest difference first, at most 20, with both
+  values and both reasons side by side. It ends with what agreement means and what it does not. All its numbers cover only the
+  passages both judged; the headline rate never changes. A passage counts with all its characters, so `两次都标出` +
+  `只有第一次标出` can differ slightly from the suspicious AI rate, which leaves out fragments under 24 characters and repeated text.
 - `结构提示：…` lines under the skipped-content note when the scan has `structureWarnings`
 - Repeated sentences (`前后重复表述`) when the scan found any, labelled as an in-document check
   rather than a plagiarism result
 - A table with `原文内容` and `疑似AI写作率` (title `原文内容 / 疑似AI写作率（N 个片段）`)
 - Each suspicious row should keep `AIGC值：0.xxx` in a stable text format; the risk label (高/中/低风险) and a left
   edge in the tier colour are added next to it, never instead of it
+- With `--second`, a small note under the value: `两次都标出`, `只有第一次标出` or `第二次没有判断`, and `第二次：0.xxx`
 - Reason notes may appear below the original text and must not replace the original content
 - `命中：「…」「…」` below the reason lists up to three signal excerpts that lie inside that row's text;
   Word comments carry the same line
 - EasyIdea link: `https://honeymeta.com/easyidea/`
+
+Controls in the HTML report (`scripts/html_tools.py`): filter buttons by risk and, with `--second`, `两次都标出`; a box `已改` per
+passage with a count `已改 n / N`. One style block (`#ai-check-tools-style`), one data block (`#ai-check-tools`) and one script
+(`#ai-check-tools-script`) hold all of it, and the script builds the controls, so the page without JavaScript is the complete plain
+report and has no dead buttons. No network, no library. The boxes are kept in `localStorage` under `ai-check:<key of the checked
+text>`, a passage by a hash of its text; when storage is refused they work until the page is closed. In print the controls
+disappear and a filter hides nothing.
 
 PDF output should contain selectable text. If a PDF backend is unavailable, write HTML and clearly
 report that PDF generation was skipped.
@@ -82,13 +98,21 @@ Annotated Word copy (DOCX sources, written by `report` unless `--no-annotate`):
 - One Word comment per flagged chunk, anchored on exactly the flagged sentences (runs are split at the
   boundaries; text and formatting stay as they were). Author `AI-check`.
 - Comment text: `AI-check 参考值 xx.x%（verdict）`, then `原因：…` and `信号：…`; the first comment also
-  says the result is a writing-quality reference, not a CNKI/VIP/Turnitin result.
+  says the result is a writing-quality reference, not a CNKI/VIP/Turnitin result. With `--second` one more line:
+  `第二次判断（name）：参考值 xx.x%，也标出了` / `没有标出`, or `第二次没有判断这一段`.
 
 Summary JSON (`AI-check-EasyIdea-AI-rate-summary-<time>.json`) keeps `chapterRates`, `chunkValues`
 (chunkId, textHash, aigcValue, chapter), `skipped`, `coverage` and `createdAt`, so a later
 `report --previous` can compare against it. Since 0.6 it also has `generationResidue`,
 `judgmentWarnings`, `judge` (when given) and, with a target, `target` and `revisionPlan`. With `--own-writing` it also has
 `ownWriting`, copied from the scan.
+
+With `--second` it has `secondOpinion`: `judges`, `sameJudge`, `sameFamily`, `threshold`, `coverage` (of the second judgment),
+`common` (passages both judged), `rates` (`first` / `second`: `aiRate`, `suspiciousAiRate`, same formulas over the common
+passages), `shares` and `passages` (`both`, `neither`, `onlyFirst`, `onlySecond`), `chunkIds`, `meanAbsoluteDifference` (every
+passage counts once), `nearThreshold` (flagged only once with a difference under 0.10), `chapters`, `disagreements` (`flaggedBy`,
+`difference` = second − first, `first` and `second` with `aigcValue`, `verdict`, `reason`), `files`, `note`, `resultsPath`, and, only
+when there are any, `duplicateChunkIds`, `problems` and `warnings`. Without the option the block is absent and nothing else changes.
 
 Batch summary (`ai_batch.py report`): `batch-summary.html`, `batch-summary.csv` (UTF-8 with BOM so
 Excel shows Chinese correctly) and `batch-summary.json`, one row per document sorted by reference AI

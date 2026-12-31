@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.13.0 (2026-12-31)
+
+A second opinion: another AI judges the same passages without seeing the first judgment, and the report shows where the two agree.
+The HTML report can also be used as a work list. The chunking and the rate formulas are unchanged. Without the new options the
+JSON files, the judging packs, the PDF and the annotated Word copy are the same as in 0.12.0; the HTML report differs only by the
+block that adds the controls described below.
+
+Second opinion:
+
+- `sheet <scan.json> --for-chat --out-dir <folder>` writes `chat-01.txt`, `chat-02.txt`, …: each is one message for a chat website
+  or another assistant, with the short rules, some passages and the JSON to fill in (about 5,000 Chinese or 9,000 English
+  characters of text; `--pack-chars` changes it, `--lang zh|en` sets the language of the rules). The packs hold neither the first values and
+  reasons nor the signals the script found.
+- `report <scan.json> <results.json> --second <files or folder>` reads the saved replies or a normal results JSON. Text around the
+  JSON, code fences, several blocks, trailing commas, full-width quotes and colons and Markdown emphasis are read. What is not
+  clear is left out and named, never guessed: missing passages, unreadable entries, values that are not a number between 0 and 1. A
+  reply on a 0–100 scale is converted only when the whole reply is certainly on that scale. A reply made for another paper or
+  another version is refused, and so is the first results file itself. In the tests, replies damaged at random lose values but
+  never yield a wrong one.
+- The report (HTML and PDF, both languages) gets one section: both rates, the share of the text flagged both times, only once and
+  neither time (0.30 as everywhere), the mean difference, both rates per chapter, and the passages flagged only once or at least 0.10 apart
+  with both reasons. Each flagged passage and each Word comment names the second value. The summary JSON has `secondOpinion`. The
+  headline rate and everything computed from it stay the first judge's. The second judgment is saved as
+  `AI-check-second-results.json` in the report folder.
+- A second judgment of part of the paper is enough; the comparison then covers only the passages both judged and says how much of
+  the text that is. It works together with `--target`, `--previous`, `--allow-partial` and `--lang`.
+- `--second-judge <name>` names the other AI, because chat models often do not know their own name. When both names are the same model, the
+  section is called a stability check, not a second opinion. Two models of one family get an extra caveat.
+- What agreement means is written in the report: it proves nothing about who wrote the text, because two models can share a bias.
+  Passages flagged both times come first when revising; the author reads the ones flagged once and decides.
+- `annotate --second` adds the second value to the comments.
+
+HTML report:
+
+- Filter by risk (and by "flagged both times" when there is a second judgment), a jump from the position strip to a passage that also
+  works when the filter hides it, and a box `已改` / `Revised` per passage with a count. The boxes are kept in the browser
+  (`localStorage`), so they do not travel with the file, and Firefox may lose them when the file is moved. No network and no library. The
+  controls are not printed, and without JavaScript the page is the same report as before.
+
+Examples: both have a `results-second.json`, written by `claude-sonnet-5-6`. It saw only the packs made by `sheet --for-chat`, not the first
+results; its values and reasons are kept as they were.
+
+- `insulator-demo` (first judge `claude-opus-5-5`): AI rate 35.1% and 37.1%; 46.3% of the text flagged both times, 53.7% neither time,
+  nothing only once; mean difference 0.083, largest 0.20.
+- `load-forecast-en` (first judge `claude-opus-5-6`): 52.1% and 43.7%; 83.3% flagged both times, 16.7% neither time, nothing only once;
+  mean difference 0.095, largest 0.24.
+- These numbers say little about real papers. Both texts are fictional and put stock phrases next to concrete passages, so they are easier to
+  agree on, and all judges are Claude models.
+
+Limits:
+
+- The order in the target plan is unchanged. It picks the passages that lower the rate most; putting those flagged both times first would
+  need more passages for the same target. The section and the notes show which ones they are.
+- `ai_batch.py` does not have `--second` yet.
+- The replies in the tests are written by hand or damaged at random. Real chat websites of other vendors were not tried.
+
 ## 0.12.0 (2026-12-30)
 
 Comparison with the author's own earlier writing, to reduce false alarms: a natural style is easily taken for AI writing.

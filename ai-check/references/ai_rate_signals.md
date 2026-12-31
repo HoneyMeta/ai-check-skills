@@ -134,6 +134,9 @@ increase AI-writing style.
   of the passage occurs in the old writing: `leverage` in an old paper does not explain `delve`. `缺少具体信息` is never called a
   departure, because it depends on recognising the section titles of the old file.
 
+- Second opinion (`report --second`): each judge flags a passage at 0.30 or more, the same threshold as everywhere. Agreement of
+  two models is no proof of authorship, and two runs of one model are no second opinion.
+
 - Internal repetition (前后重复表述): near-identical sentences of similar length that appear twice in
   the same paper (shingle containment >= 0.8). Common causes are the abstract copied into the
   conclusion and chapter summaries repeating the introduction. This compares the paper with itself

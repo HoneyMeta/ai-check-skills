@@ -1,6 +1,6 @@
 ---
 name: ai-check
-description: Generate reference AI-writing-rate self-check reports for Word (DOCX, DOC), WPS, RTF, ODT, Markdown, LaTeX (including multi-file theses), TXT or text-layer PDF papers (Chinese or English academic writing, journal papers and full theses), with a per-chapter breakdown, frequent writing patterns, repeated sentences, leftover chatbot text (reply phrases, citation markers, placeholders), an optional target rate with a revision order, reports in Chinese or English, a Word copy with one comment per flagged passage, and a comparison with the author's own earlier writing; check a whole folder of papers with one summary table; re-check a revised version and show what changed; and, after explicit user confirmation, apply AI-assisted revisions to a new file (Word tracked changes for DOCX, a .diff for text sources). Use when the user asks to check a paper's AI-writing rate (AI率/AIGC率), create an AI-rate PDF/HTML report, reduce AI-writing style (降AI率) based on that report, or compare a revision with the original.
+description: Generate reference AI-writing-rate self-check reports for Word (DOCX, DOC), WPS, RTF, ODT, Markdown, LaTeX (including multi-file theses), TXT or text-layer PDF papers (Chinese or English, journal papers and theses), with a per-chapter breakdown, frequent writing patterns, repeated sentences, leftover chatbot text (reply phrases, citation markers, placeholders), an optional target rate with a revision order, reports in Chinese or English, a Word copy with one comment per flagged passage, a comparison with the author's earlier writing, and a second opinion by another AI; check a whole folder of papers with one summary table; re-check a revised version and show what changed; and, after explicit user confirmation, apply AI-assisted revisions to a new file (Word tracked changes for DOCX, a .diff for text sources). Use when the user asks to check a paper's AI-writing rate (AI率/AIGC率), create an AI-rate PDF/HTML report, reduce AI-writing style (降AI率) based on that report, or compare a revision with the original.
 license: MIT
 compatibility: Requires Python 3.10+ with python-docx>=1.2 and reportlab>=4; PDF input also needs pypdf (optional). No network access needed. Only .doc, .wps, .rtf and .odt input needs Word, WPS or LibreOffice (or macOS textutil) for a local conversion to .docx.
 ---
@@ -114,6 +114,8 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
    (gap, chapters over the limit) and `revisionPlan` (chunks to revise first, by flagged characters ×
    value, with the estimated rate after each). It is an estimate on this tool's values only.
    The printed summary leaves out `chunkValues`; the file at `summaryPath` has it.
+   The HTML report is also the place to work through the passages: filter them by risk, jump from the position strip, tick
+   `已改` / `Revised` (kept in the user's browser only; you cannot read it, and it changes no value). Tell the user about it.
    Read `judgmentWarnings` in the output (also printed to stderr): a high value without reasons or with
    strong evidence and no risk signal, a high value resting only on the author's habits, verdicts that contradict values, or
    nearly identical values for every chunk. Re-judge those chunks and run `report` again before showing the report.
@@ -126,7 +128,8 @@ writing-quality self-check: the goal is specific, well-supported prose, not evad
    (`sectionBreakdown`, with their `subsections`), the most frequent patterns (`topSignals`) and any
    repeated sentences. For
    DOCX, point to the annotated copy so the user can read each comment in Word. Ask whether to revise
-   the document.
+   the document. When the user doubts the values or asks whether another AI would say the same, offer a second opinion
+   (see "A Second Opinion by Another AI").
 6. If the user confirms, prepare a replacements JSON from the report and source chunks:
 
    ```json
@@ -186,6 +189,44 @@ hint for you: no value or rate changes by itself.
   for which the comparison says something come back in `changedChunkIds` with the earlier value as `previousValue`; the
   others keep their judgment. Pass `--own-writing` again at every later re-check. `ai_batch.py` does not have the option.
 - It does not tell who wrote a text: papers by other people share many of the same habits.
+
+## A Second Opinion by Another AI
+
+The rate comes from one model reading the text. Use this when the user asks "would another AI say the same?" or wants to know
+which passages to revise first. The rate, the thresholds and the formulas stay those of the first judgment.
+
+1. Finish the first judgment and keep its `scan.json` and results.
+2. `scripts/ai_check.py sheet <scan.json> --for-chat --out-dir <folder>` writes `chat-01.txt`, `chat-02.txt`, …: each is one
+   message with the short rules, some passages (about 5,000 Chinese or 9,000 English characters, `--pack-chars` changes it) and
+   the JSON to fill in. It holds none of your values or reasons, nor the script's signals. `--lang zh|en` sets the language of
+   the rules and of the reasons asked for (default: the language of the paper); use the language of your own reasons.
+3. The user sends each file in a **new** chat with a different AI, on a website or in another assistant, and saves the whole
+   reply as `reply-01.txt`, `reply-02.txt`, … in the same folder. Say first that this hands the text to that provider; an
+   unpublished or confidential paper may not allow it.
+   - Never write the second judgment yourself: you know the first one. Do not hand your report or values to the second judge.
+   - The same model in a new session only shows how stable it is. Prefer a model from another vendor.
+   - A long thesis needs many messages. Some of them are enough: the comparison covers what both judged and says how much.
+4. `scripts/ai_check.py report <scan.json> <results.json> --out-dir <dir> --second <folder>` (files work too, also a normal
+   results JSON; all other options as usual). Chat models often do not know their own name: ask the user which one it was, and
+   pass `--second-judge "<name>"` when the reply has none or a wrong one.
+5. Text around the JSON, code fences, several blocks, trailing commas, full-width punctuation and Markdown are read. Whatever
+   is not clear is left out, never guessed: `secondOpinion.warnings` (also on stderr) names the missing passages and the values
+   not used. Tell the user; do not fill them in or repair values yourself. The user can ask for them in the same chat, save
+   that reply too, and you run `report` again. A reply that belongs to another paper or another version is refused.
+6. Show from `secondOpinion`: both rates (`rates`), the share of the text flagged both times, neither time and only once
+   (`shares`), and the `disagreements` with both reasons. Say what it means:
+   - Agreement does not prove that a text was written by AI or by a person; two models can share the same bias, the more so
+     within one family (`sameFamily`).
+   - Flagged both times: revise these first. Flagged only once: the author reads the passage and decides. Passages flagged the
+     second time only are not in the passages table and carry no Word comment; they are listed in this section.
+   - `sameJudge: true`: the stability of one model, not a second opinion.
+   - Do not average the two rates and do not change your values to match the other judge. If its reason shows that you misread a
+     passage, tell the user, correct that value in your results and run `report` again.
+7. The report gets the section `第二意见：两次判断对比` / `Second opinion: two judgments compared`, a note on each flagged passage and a
+   line in each Word comment (`annotate … --second` too). `AI-check-second-results.json` in the report folder holds the second
+   judgment in the normal results format. For a re-check, run one more `scan <new file> --out <second-scan2.json>
+   --previous <scan1.json> --previous-results <that file>`; its `<second-scan2>.carried-results.json` and the new replies
+   together go to `--second`. `ai_batch.py` does not have the option.
 
 ## Re-check a Revised Version
 

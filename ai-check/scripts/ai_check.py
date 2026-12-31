@@ -22,6 +22,7 @@ import unicodedata
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Iterable, Literal
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -795,6 +796,12 @@ def detect_lang(text: str) -> str:
 
 def text_hash(text: str) -> str:
     return hashlib.sha1(comparable_text(text).encode("utf-8")).hexdigest()[:12]
+
+
+def document_key(scan: dict[str, Any]) -> str:
+    """Eight characters that stand for exactly this text in this division: chunk-0001 exists in every paper."""
+    hashes = [str(chunk.get("textHash") or text_hash(str(chunk.get("text") or ""))) for chunk in scan.get("chunks", [])]
+    return hashlib.sha1("|".join(hashes).encode("utf-8")).hexdigest()[:8]
 
 
 HEADING_NUMBER_PREFIX_RE = re.compile(
@@ -2690,7 +2697,7 @@ def html_table(header: list[tuple[str, str]], body_rows: list[str], cls: str = "
     return f'  <table class="{cls}"><thead><tr>{head}</tr></thead><tbody>\n' + "\n".join(body_rows) + "\n  </tbody></table>"
 
 
-def html_extra_sections(summary: dict[str, Any]) -> str:
+def html_extra_sections(summary: dict[str, Any], linked: set[str]) -> str:
     parts: list[str] = []
     residue = summary.get("generationResidue") or []
     if residue:
@@ -2710,6 +2717,10 @@ def html_extra_sections(summary: dict[str, Any]) -> str:
         parts.append(html_section(L("与上次自查对比", "Compared with the last self-check"), f'  <p class="lead">{html.escape(delta_headline(delta))}</p>\n'
                                   + (html_table([(L("章节", "Section"), ""), (L("上次", "Last time"), "18%"), (L("本次", "Now"), "18%")], body) + "\n" if body else "")
                                   + f'  <p class="note">{html.escape(delta["note"])}</p>'))
+    if summary.get("secondOpinion"):
+        from second_opinion import html_block
+
+        parts.append(html_block(summary["secondOpinion"], linked))
     sections = summary.get("sectionBreakdown") or []
     if sections:
         body = [
@@ -2861,6 +2872,11 @@ def check_type(summary: dict[str, Any]) -> str:
 
 
 def render_html(scan: dict[str, Any], rows: list[dict[str, Any]], summary: dict[str, Any]) -> str:
+    from html_tools import script as tools_script, style as tools_style
+
+    second = summary.get("secondOpinion")
+    if second:
+        from second_opinion import HTML_STYLE as SECOND_STYLE, html_row_note, row_note
     detection_time = datetime.now().strftime("%Y-%m-%d %H:%M")
     title = str(scan.get("documentTitle") or "untitled")
     author = report_author(scan)
@@ -2895,12 +2911,13 @@ def render_html(scan: dict[str, Any], rows: list[dict[str, Any]], summary: dict[
             why.append(f"<div>{signals}</div>")
         if row.get("hits"):
             why.append(f'<div class="minor">{html.escape(hits_text(row["hits"]))}</div>')
+        kind = f' data-second="{row_note(row)[0]}"' if second else ""
         table_rows.append(
-            f'<tr class="{key}"{anchor}>\n'
+            f'<tr class="{key}"{anchor}{kind}>\n'
             + '  <td class="original">' + ('<div class="where">' + html.escape(where) + "</div>" if where else "")
             + f'<div class="original-text">{html.escape(row["text"])}</div>'
             + (f'<div class="why">{"".join(why)}</div>' if why else "")
-            + f'</td>\n  <td class="score"><span class="tag {key}">{label}</span><span class="v">{L("AIGC值：", "AIGC value ")}{value:.3f}</span></td>\n</tr>'
+            + f'</td>\n  <td class="score"><span class="tag {key}">{label}</span><span class="v">{L("AIGC值：", "AIGC value ")}{value:.3f}</span>{html_row_note(row) if second else ""}</td>\n</tr>'
         )
     passages = (html_table([(L("原文内容", "Passage"), "80%"), (L("疑似AI写作率", "AI writing"), "")], table_rows, cls="passages") if table_rows
                 else f'  <p class="lead">{L(NO_PASSAGES, NO_PASSAGES_EN)}</p>')
@@ -2916,7 +2933,7 @@ def render_html(scan: dict[str, Any], rows: list[dict[str, Any]], summary: dict[
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>{report_name()} · {html.escape(title)}</title>
-  <style>{HTML_STYLE}  </style>
+  <style>{HTML_STYLE}  </style>{tools_style(SECOND_STYLE if second else "") if rows or second else ""}
 </head>
 <body>
 <main class="page">
@@ -2940,14 +2957,14 @@ def render_html(scan: dict[str, Any], rows: list[dict[str, Any]], summary: dict[
   <h2>{L("疑似片段分布", "Where the flagged passages are")} <small>{L("点色块可跳到对应原文", "click a block to jump to the passage")}</small></h2>
 {html_strip(scan, summary, linked)}
 </section>
-{html_extra_sections(summary)}
+{html_extra_sections(summary, linked)}
 {html_section(passages_title(summary), passages, anchor="passages")}
   <footer class="closing">
     <p>{html.escape(scope_line())}</p>
     <p>{L(CLOSING, CLOSING_EN)}</p>
     <p>{L(FRAGMENT_NOTE + "EasyIdea官网：", FRAGMENT_NOTE_EN + " EasyIdea: ")}<a href="{OFFICIAL_SITE}">{OFFICIAL_SITE}</a></p>
   </footer>
-</main>
+</main>{tools_script(document_key(scan), bool(second)) if rows else ""}
 </body>
 </html>
 """
@@ -3310,6 +3327,13 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
                 story.append(grid([L("章节", "Section"), L("上次", "Last time"), L("本次", "Now")], [[para(chapter, cell_style), para(before, num_style), para(after, num_style)] for chapter, before, after in changes],
                                   [0.6, 0.2, 0.2], numeric=(1, 2)))
             story += [Spacer(1, 1.5 * mm), para(delta["note"], small_style)]
+        if summary.get("secondOpinion"):
+            from second_opinion import pdf_block
+
+            story += pdf_block(summary["secondOpinion"], SimpleNamespace(
+                para=para, h2=h2, grid=grid, wrap=wrap, rate_bar=RateBar, keep=CondPageBreak, width=width, line=REPORT_LINE, font_name=font_name, number_font=number_font,
+                small=small_style, cell=cell_style, reason=reason_style, number=num_style, big=ParagraphStyle("second", parent=base, leading=20),
+                sub_title=ParagraphStyle("h3", parent=base, fontSize=9.8, leading=13)))
         sections = summary.get("sectionBreakdown") or []
         if sections:
             story += h2(L("章节分布", "By section"), L("按对全文 AI 率的贡献排序", "ordered by contribution to the overall rate"))
@@ -3386,7 +3410,14 @@ def render_pdf(path: Path, scan: dict[str, Any], rows: list[dict[str, Any]], sum
                     cell += [Spacer(1, 1), Paragraph(f'<font color="{REPORT_MUTED}">{L("信号　", "Signals&nbsp;&nbsp;")}</font>' + " · ".join(safe(name) for name in signal_names), wrap(reason_style, "".join(signal_names)))]
                 if row.get("hits"):
                     cell += [Spacer(1, 1), para(hits_text(row["hits"]), small_style)]
-                table_data.append([cell, [Tag(value), Spacer(1, 2.5), para(f"{L('AIGC值：', 'AIGC value ')}{value:.3f}", score_style)]])
+                score: list[Any] = [Tag(value), Spacer(1, 2.5), para(f"{L('AIGC值：', 'AIGC value ')}{value:.3f}", score_style)]
+                if summary.get("secondOpinion"):
+                    from second_opinion import row_note
+
+                    _kind, note, second_value = row_note(row)
+                    centred = ParagraphStyle("secondNote", parent=small_style, alignment=TA_CENTER)
+                    score += [Spacer(1, 4), para(note, centred)] + ([para(second_value, centred)] if second_value else [])
+                table_data.append([cell, score])
                 edges.append(risk_of(value)[2])
             passages = LongTable(table_data, colWidths=[width * 0.8, width * 0.2], repeatRows=1, hAlign="LEFT", splitInRow=1 if split_rows else 0)
             commands: list[tuple[Any, ...]] = [
@@ -3459,6 +3490,8 @@ def generate_report(
     target: float | None = None,
     chapter_target: float | None = None,
     lang: str = "auto",
+    second: Iterable[Path] | None = None,
+    second_judge: str = "",
 ) -> dict[str, Any]:
     """Render HTML/PDF from a scan and the assistant's results (one or several files, or a folder).
 
@@ -3466,6 +3499,8 @@ def generate_report(
     ``allow_partial`` reports over the judged text instead, with a banner saying so.
     ``target`` / ``chapter_target`` (0-1) add the gap to the user's target and a revision order.
     ``lang``: zh, en, or auto = the language of the assistant's reasons (without reasons, of the paper).
+    ``second``: results files, saved chat replies or a folder of them from another AI; adds ``secondOpinion`` (see
+    second_opinion.py) and changes no rate. ``second_judge`` names that AI when its answer does not.
     """
     scan = load_json(scan_path)
     paths = [Path(results_path)] if isinstance(results_path, (str, Path)) else [Path(path) for path in results_path]
@@ -3474,7 +3509,7 @@ def generate_report(
     if not cover["complete"] and not allow_partial:
         raise IncompleteResults(cover)
     with using(report_language(lang, results, scan)):
-        return _write_report(scan, results, duplicates, cover, paths, out_dir, annotate, previous, target, chapter_target)
+        return _write_report(scan, results, duplicates, cover, paths, out_dir, annotate, previous, target, chapter_target, [Path(path) for path in second or []], second_judge)
 
 
 def report_language(lang: str | None, results: list[Result], scan: dict[str, Any]) -> str:
@@ -3482,7 +3517,7 @@ def report_language(lang: str | None, results: list[Result], scan: dict[str, Any
 
 
 def _write_report(scan: dict[str, Any], results: list[Result], duplicates: list[str], cover: dict[str, Any], paths: list[Path], out_dir: Path,
-                  annotate: bool, previous: Path | None, target: float | None, chapter_target: float | None) -> dict[str, Any]:
+                  annotate: bool, previous: Path | None, target: float | None, chapter_target: float | None, second: list[Path], second_judge: str) -> dict[str, Any]:
     rows = get_report_rows(scan, results)
     summary = calculate_summary(scan, rows, results, cover)
     summary["createdAt"] = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -3499,6 +3534,11 @@ def _write_report(scan: dict[str, Any], results: list[Result], duplicates: list[
         summary["duplicateChunkIds"] = duplicates
     if previous is not None:
         summary["delta"] = delta_summary(load_json(Path(previous)), summary)
+    second_results: dict[str, Result] | None = None
+    if second:
+        from second_opinion import add_second_opinion
+
+        second_results = add_second_opinion(scan, results, judges, rows, summary, second, results_files(paths), second_judge, out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     html_path = out_dir / f"AI-check-EasyIdea-AI-rate-report-{timestamp}.html"
@@ -3519,7 +3559,7 @@ def _write_report(scan: dict[str, Any], results: list[Result], duplicates: list[
         try:
             from docx_annotate import annotate_docx
 
-            annotated = annotate_docx(source, scan, results, out_dir / annotated_docx_name(source))
+            annotated = annotate_docx(source, scan, results, out_dir / annotated_docx_name(source), second=second_results, second_judge=(summary.get("secondOpinion") or {}).get("judges", {}).get("second", ""))
             annotated_path, comment_count = annotated["annotatedPath"], annotated["commentCount"]
         except Exception as exc:
             annotate_error = str(exc)
@@ -3609,12 +3649,8 @@ def command_compare(args: argparse.Namespace) -> int:
     return 0
 
 
-def write_sheets(scan: dict[str, Any], out_dir: Path, pack_chars: int = 12000, only_changed: bool = False) -> dict[str, Any]:
-    """Judging packs for long papers: judge-NN.md to read, results-NN.json skeletons to fill.
-
-    Packs break at chapter boundaries where possible. A skeleton entry left at ``aigcValue: null``
-    counts as not judged, so `report` refuses to run until every chunk has a value.
-    """
+def split_packs(scan: dict[str, Any], pack_chars: int, only_changed: bool = False) -> list[list[dict[str, Any]]]:
+    """The passages in packs of about ``pack_chars`` characters, broken at chapter boundaries where possible."""
     chunks = list(scan.get("chunks", []))
     if only_changed:
         changed = set((scan.get("recheck") or {}).get("changedChunkIds") or [])
@@ -3634,7 +3670,16 @@ def write_sheets(scan: dict[str, Any], out_dir: Path, pack_chars: int = 12000, o
         size += chars
     if current:
         packs.append(current)
+    return packs
 
+
+def write_sheets(scan: dict[str, Any], out_dir: Path, pack_chars: int = 12000, only_changed: bool = False) -> dict[str, Any]:
+    """Judging packs for long papers: judge-NN.md to read, results-NN.json skeletons to fill.
+
+    A skeleton entry left at ``aigcValue: null`` counts as not judged, so `report` refuses to run until
+    every chunk has a value.
+    """
+    packs = split_packs(scan, pack_chars, only_changed)
     out_dir.mkdir(parents=True, exist_ok=True)
     written = []
     for number, pack in enumerate(packs, start=1):
@@ -3676,7 +3721,7 @@ def write_sheets(scan: dict[str, Any], out_dir: Path, pack_chars: int = 12000, o
         ]
         write_json(json_path, {"results": skeleton})
         written.append({"pack": str(md_path.resolve()), "results": str(json_path.resolve()), "chunks": len(pack), "chars": sum(int(c.get("charCount") or 0) for c in pack)})
-    return {"outDir": str(out_dir.resolve()), "packs": written, "chunks": len(chunks)}
+    return {"outDir": str(out_dir.resolve()), "packs": written, "chunks": sum(len(pack) for pack in packs)}
 
 
 def command_scan(args: argparse.Namespace) -> int:
@@ -3753,6 +3798,8 @@ def command_report(args: argparse.Namespace) -> int:
             target=parse_rate(args.target, "target"),
             chapter_target=parse_rate(args.chapter_target, "chapter-target"),
             lang=args.lang,
+            second=[Path(path) for path in args.second or []],
+            second_judge=args.second_judge or "",
         )
     except IncompleteResults as exc:
         print(f"AI-check: {exc}", file=sys.stderr)
@@ -3762,12 +3809,23 @@ def command_report(args: argparse.Namespace) -> int:
         print(f"AI-check judgment warning ({warning['kind']}): {warning['message']}", file=sys.stderr)
     # chunkValues (one entry per chunk, only read by a later --previous run) stays in the summary file.
     brief = {key: value for key, value in output.items() if key != "chunkValues"}
+    if output.get("secondOpinion"):
+        for message in output["secondOpinion"].get("warnings") or []:
+            print(f"AI-check second opinion: {message}", file=sys.stderr)
+        listed = output["secondOpinion"]["disagreements"]
+        brief["secondOpinion"] = {**output["secondOpinion"], "disagreements": listed[:10], "disagreementCount": len(listed)}
     print(json.dumps(brief, ensure_ascii=False, indent=2))
     return 0
 
 
 def command_sheet(args: argparse.Namespace) -> int:
-    output = write_sheets(load_json(Path(args.scan_json)), Path(args.out_dir), pack_chars=args.pack_chars, only_changed=args.only_changed)
+    scan = load_json(Path(args.scan_json))
+    if args.for_chat:
+        from chat_judge import write_chat_packs
+
+        output = write_chat_packs(scan, Path(args.out_dir), args.pack_chars, only_changed=args.only_changed, lang=args.lang)
+    else:
+        output = write_sheets(scan, Path(args.out_dir), pack_chars=args.pack_chars or 12000, only_changed=args.only_changed)
     print(json.dumps(output, ensure_ascii=False, indent=2))
     return 0
 
@@ -3779,8 +3837,13 @@ def command_annotate(args: argparse.Namespace) -> int:
     source = Path(args.source or str(scan.get("sourcePath") or ""))
     output = Path(args.out) if args.out else source.with_name(annotated_docx_name(source))
     results = normalize_results(load_json(Path(args.results_json)))
+    second: dict[str, Any] = {}
+    if args.second:
+        from chat_judge import read_replies
+
+        second = read_replies([Path(path) for path in args.second], scan, [Path(args.results_json)], args.second_judge or "")
     with using(report_language(args.lang, results, scan)):
-        result = annotate_docx(source, scan, results, output)
+        result = annotate_docx(source, scan, results, output, second={item.chunkId: item for item in second["results"]} if second else None, second_judge=" / ".join(second.get("judges") or []))
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
@@ -3822,13 +3885,17 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--target", metavar="RATE", help="target reference AI rate (0.2 or 20): adds the gap and a revision order")
     report.add_argument("--chapter-target", metavar="RATE", help="target rate for every chapter (0.3 or 30)")
     report.add_argument("--lang", choices=("auto", "zh", "en"), default="auto", help="report language; auto (default) follows the language of the reasons in the results")
+    report.add_argument("--second", action="extend", nargs="+", metavar="PATH", help="second opinion: results JSON or saved chat replies of another AI (files or a folder); compares the two, the AI rate stays the first one's")
+    report.add_argument("--second-judge", metavar="NAME", help="name of the second AI, when its answer does not say it or says it wrongly")
     report.set_defaults(func=command_report)
 
     sheet = sub.add_parser("sheet", help="split a long paper into judging packs (judge-NN.md + results-NN.json skeletons)")
     sheet.add_argument("scan_json", help="scan JSON path")
     sheet.add_argument("--out-dir", required=True, help="folder for the packs")
-    sheet.add_argument("--pack-chars", type=int, default=12000, help="characters per pack (default 12000)")
+    sheet.add_argument("--pack-chars", type=int, help="characters per pack (default 12000; with --for-chat 5000 Chinese or 9000 English)")
     sheet.add_argument("--only-changed", action="store_true", help="re-check: only chunks changed since the --previous scan")
+    sheet.add_argument("--for-chat", action="store_true", help="self-contained packs chat-NN.txt for a second AI, also in a chat website (rules, passages, answer form)")
+    sheet.add_argument("--lang", choices=("auto", "zh", "en"), default="auto", help="--for-chat: language of the rules and of the reasons asked for; auto (default) is the language of the paper")
     sheet.set_defaults(func=command_sheet)
 
     annotate = sub.add_parser("annotate", help="DOCX: write a copy with one Word comment (批注) per flagged passage")
@@ -3837,6 +3904,8 @@ def build_parser() -> argparse.ArgumentParser:
     annotate.add_argument("--out", help="output .docx (default: <source>.AI-check-comments.docx next to the source)")
     annotate.add_argument("--source", help="source .docx (default: sourcePath in the scan JSON)")
     annotate.add_argument("--lang", choices=("auto", "zh", "en"), default="auto", help="report language; auto (default) follows the language of the reasons in the results")
+    annotate.add_argument("--second", action="extend", nargs="+", metavar="PATH", help="second opinion: the comments also give the value of another AI (same files as for report)")
+    annotate.add_argument("--second-judge", metavar="NAME", help="name of the second AI")
     annotate.set_defaults(func=command_annotate)
 
     compare = sub.add_parser("compare", help="compare deterministic signals before and after a revision")
